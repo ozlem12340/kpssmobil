@@ -82,7 +82,7 @@ class _DashboardPageState extends State<DashboardPage> {
       ],
     ),
     Subject(
-      name: 'Matematik',
+      name: 'atematik',
       icon: '📐',
       color: const Color(0xFFA78BFA),
       topics: [
