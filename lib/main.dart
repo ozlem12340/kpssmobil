@@ -1,0 +1,611 @@
+
+import 'package:flutter/material.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+void main() {
+  WidgetsFlutterBinding.ensureInitialized();
+  runApp(const KPSSApp());
+}
+
+class KPSSApp extends StatelessWidget {
+  const KPSSApp({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return MaterialApp(
+      debugShowCheckedModeBanner: false,
+      title: 'KPSS Takip',
+      theme: ThemeData(
+        useMaterial3: true,
+        brightness: Brightness.dark,
+        scaffoldBackgroundColor: const Color(0xFF0B1020),
+        colorScheme: ColorScheme.fromSeed(
+          seedColor: const Color(0xFF8B5CF6),
+          brightness: Brightness.dark,
+        ),
+        fontFamily: 'Roboto',
+      ),
+      home: const DashboardPage(),
+    );
+  }
+}
+
+class Subject {
+  final String name;
+  final String icon;
+  final Color color;
+  final List<String> topics;
+
+  const Subject({
+    required this.name,
+    required this.icon,
+    required this.color,
+    required this.topics,
+  });
+}
+
+class DashboardPage extends StatefulWidget {
+  const DashboardPage({super.key});
+
+  @override
+  State<DashboardPage> createState() => _DashboardPageState();
+}
+
+class _DashboardPageState extends State<DashboardPage> {
+  late SharedPreferences prefs;
+  bool isLoading = true;
+
+  final List<Subject> subjects = [
+    Subject(
+      name: 'Türkçe',
+      icon: '📚',
+      color: const Color(0xFF38BDF8),
+      topics: [
+        'Sözcükte Anlam',
+        'Cümlede Anlam',
+        'Paragraf',
+        'Ses Bilgisi',
+        'Yazım Kuralları',
+        'Noktalama İşaretleri',
+        'Sözcükte Yapı',
+        'İsimler',
+        'Sıfatlar',
+        'Zamirler',
+        'Zarflar',
+        'Edat, Bağlaç ve Ünlem',
+        'Fiiller',
+        'Fiilimsiler',
+        'Cümlenin Ögeleri',
+        'Cümle Türleri',
+        'Anlatım Bozuklukları',
+        'Sözel Mantık',
+      ],
+    ),
+    Subject(
+      name: 'Matematik',
+      icon: '📐',
+      color: const Color(0xFFA78BFA),
+      topics: [
+        'Temel Kavramlar',
+        'Sayı Basamakları',
+        'Bölme ve Bölünebilme',
+        'EBOB - EKOK',
+        'Rasyonel Sayılar',
+        'Basit Eşitsizlikler',
+        'Mutlak Değer',
+        'Üslü Sayılar',
+        'Köklü Sayılar',
+        'Çarpanlara Ayırma',
+        'Oran ve Orantı',
+        'Denklemler',
+        'Problemler',
+        'Kümeler',
+        'Fonksiyonlar',
+        'Permütasyon',
+        'Kombinasyon',
+        'Olasılık',
+        'İstatistik',
+        'Sayısal Mantık',
+      ],
+    ),
+    Subject(
+      name: 'Geometri',
+      icon: '📏',
+      color: const Color(0xFF34D399),
+      topics: [
+        'Doğruda Açılar',
+        'Üçgenler',
+        'Üçgende Açılar',
+        'Üçgende Alan',
+        'Özel Üçgenler',
+        'Dörtgenler',
+        'Çokgenler',
+        'Çember ve Daire',
+        'Analitik Geometri',
+        'Katı Cisimler',
+      ],
+    ),
+    Subject(
+      name: 'Tarih',
+      icon: '🏛️',
+      color: const Color(0xFFFBBF24),
+      topics: [
+        'İslamiyet Öncesi Türk Tarihi',
+        'İlk Türk İslam Devletleri',
+        'Türkiye Tarihi',
+        'Osmanlı Devleti Kuruluş',
+        'Osmanlı Devleti Yükselme',
+        'Osmanlı Devleti Duraklama',
+        'Osmanlı Devleti Gerileme',
+        'Osmanlı Devleti Dağılma',
+        'Osmanlı Kültür ve Medeniyet',
+        '20. Yüzyılda Osmanlı',
+        'Kurtuluş Savaşı Hazırlık Dönemi',
+        'Kurtuluş Savaşı Cepheleri',
+        'Atatürk İlke ve İnkılapları',
+        'Atatürk Dönemi İç Politika',
+        'Atatürk Dönemi Dış Politika',
+        'Çağdaş Türk ve Dünya Tarihi',
+      ],
+    ),
+    Subject(
+      name: 'Coğrafya',
+      icon: '🌍',
+      color: const Color(0xFF2DD4BF),
+      topics: [
+        'Türkiye’nin Coğrafi Konumu',
+        'Türkiye’nin Yer Şekilleri',
+        'İklim ve Bitki Örtüsü',
+        'Türkiye’nin Akarsuları',
+        'Göller ve Barajlar',
+        'Toprak Tipleri',
+        'Nüfus ve Yerleşme',
+        'Göçler',
+        'Tarım',
+        'Hayvancılık',
+        'Madenler ve Enerji Kaynakları',
+        'Sanayi',
+        'Ulaşım',
+        'Ticaret',
+        'Turizm',
+        'Bölgeler Coğrafyası',
+        'Doğal Afetler',
+      ],
+    ),
+    Subject(
+      name: 'Vatandaşlık',
+      icon: '⚖️',
+      color: const Color(0xFFFB7185),
+      topics: [
+        'Hukukun Temel Kavramları',
+        'Anayasa Hukuku',
+        'Temel Hak ve Özgürlükler',
+        'Yasama',
+        'Yürütme',
+        'Yargı',
+        'İdare Hukuku',
+        'Merkezi Yönetim',
+        'Yerel Yönetimler',
+        'Uluslararası Kuruluşlar',
+      ],
+    ),
+    Subject(
+      name: 'Güncel Bilgiler',
+      icon: '📰',
+      color: const Color(0xFFF472B6),
+      topics: [
+        'Türkiye’de Güncel Gelişmeler',
+        'Dünyada Güncel Gelişmeler',
+        'Uluslararası Kuruluşlar',
+        'Bilim ve Teknoloji',
+        'Kültür ve Sanat',
+        'Spor',
+        'Önemli Ödüller',
+        'Önemli Kişiler ve Eserler',
+      ],
+    ),
+  ];
+
+  final Map<String, bool> completed = {};
+
+  @override
+  void initState() {
+    super.initState();
+    loadProgress();
+  }
+
+  Future<void> loadProgress() async {
+    prefs = await SharedPreferences.getInstance();
+
+    for (final subject in subjects) {
+      for (final topic in subject.topics) {
+        final key = '${subject.name}_$topic';
+        completed[key] = prefs.getBool(key) ?? false;
+      }
+    }
+
+    if (mounted) {
+      setState(() => isLoading = false);
+    }
+  }
+
+  Future<void> toggleTopic(String subject, String topic) async {
+    final key = '${subject}_$topic';
+    final newValue = !(completed[key] ?? false);
+
+    setState(() {
+      completed[key] = newValue;
+    });
+
+    await prefs.setBool(key, newValue);
+  }
+
+  int get totalTopics =>
+      subjects.fold(0, (sum, subject) => sum + subject.topics.length);
+
+  int get completedTopics =>
+      completed.values.where((value) => value).length;
+
+  double get overallProgress =>
+      totalTopics == 0 ? 0 : completedTopics / totalTopics;
+
+  int subjectCompleted(Subject subject) {
+    return subject.topics
+        .where((topic) => completed['${subject.name}_$topic'] ?? false)
+        .length;
+  }
+
+  double subjectProgress(Subject subject) {
+    return subjectCompleted(subject) / subject.topics.length;
+  }
+
+  String percentage(double value) => '${(value * 100).round()}%';
+
+  @override
+  Widget build(BuildContext context) {
+    if (isLoading) {
+      return const Scaffold(
+        body: Center(child: CircularProgressIndicator()),
+      );
+    }
+
+    return Scaffold(
+      appBar: AppBar(
+        backgroundColor: const Color(0xFF11182B),
+        title: const Row(
+          children: [
+            Icon(Icons.school_rounded, color: Color(0xFFA78BFA)),
+            SizedBox(width: 10),
+            Text(
+              'KPSS TAKİP',
+              style: TextStyle(
+                fontWeight: FontWeight.bold,
+                letterSpacing: 1.5,
+              ),
+            ),
+          ],
+        ),
+        actions: [
+          IconButton(
+            tooltip: 'Bilgi',
+            icon: const Icon(Icons.info_outline),
+            onPressed: () {
+              showAboutDialog(
+                context: context,
+                applicationName: 'KPSS Takip',
+                applicationVersion: '1.0.0',
+                applicationLegalese: 'Kişisel çalışma takip uygulaması.',
+              );
+            },
+          ),
+        ],
+      ),
+      body: ListView(
+        padding: const EdgeInsets.all(18),
+        children: [
+          // Karşılama alanı
+          const Text(
+            'Hedefine doğru ilerle! 🚀',
+            style: TextStyle(
+              fontSize: 25,
+              fontWeight: FontWeight.bold,
+            ),
+          ),
+          const SizedBox(height: 6),
+          Text(
+            'Bugün de kendin için bir adım at.',
+            style: TextStyle(color: Colors.grey.shade400),
+          ),
+          const SizedBox(height: 22),
+
+          // Genel ilerleme kartı
+          Container(
+            padding: const EdgeInsets.all(22),
+            decoration: BoxDecoration(
+              gradient: const LinearGradient(
+                colors: [
+                  Color(0xFF6545C5),
+                  Color(0xFF34256D),
+                ],
+                begin: Alignment.topLeft,
+                end: Alignment.bottomRight,
+              ),
+              borderRadius: BorderRadius.circular(24),
+              boxShadow: [
+                BoxShadow(
+                  color: Colors.deepPurple.withOpacity(0.25),
+                  blurRadius: 20,
+                  offset: const Offset(0, 8),
+                ),
+              ],
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text(
+                  'GENEL ÇALIŞMA İLERLEMEN',
+                  style: TextStyle(
+                    fontSize: 12,
+                    letterSpacing: 1.3,
+                    fontWeight: FontWeight.bold,
+                    color: Colors.white70,
+                  ),
+                ),
+                const SizedBox(height: 14),
+                Row(
+                  crossAxisAlignment: CrossAxisAlignment.end,
+                  children: [
+                    Text(
+                      percentage(overallProgress),
+                      style: const TextStyle(
+                        fontSize: 48,
+                        fontWeight: FontWeight.bold,
+                        color: Colors.white,
+                      ),
+                    ),
+                    const Spacer(),
+                    const Icon(
+                      Icons.trending_up,
+                      size: 36,
+                      color: Colors.white70,
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 14),
+                ClipRRect(
+                  borderRadius: BorderRadius.circular(20),
+                  child: LinearProgressIndicator(
+                    value: overallProgress,
+                    minHeight: 10,
+                    backgroundColor: Colors.white24,
+                    color: const Color(0xFF86EFAC),
+                  ),
+                ),
+                const SizedBox(height: 18),
+                Row(
+                  children: [
+                    _statItem(
+                      Icons.check_circle_outline,
+                      '$completedTopics',
+                      'Tamamlanan',
+                    ),
+                    const Spacer(),
+                    _statItem(
+                      Icons.menu_book,
+                      '${totalTopics - completedTopics}',
+                      'Kalan konu',
+                    ),
+                    const Spacer(),
+                    _statItem(
+                      Icons.library_books,
+                      '$totalTopics',
+                      'Toplam konu',
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+
+          const SizedBox(height: 28),
+
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              const Text(
+                'Derslerim',
+                style: TextStyle(
+                  fontSize: 21,
+                  fontWeight: FontWeight.bold,
+                ),
+              ),
+              Text(
+                '${subjects.length} Ders',
+                style: TextStyle(color: Colors.grey.shade400),
+              ),
+            ],
+          ),
+          const SizedBox(height: 14),
+
+          // Ders kartları
+          ...subjects.map((subject) {
+            final done = subjectCompleted(subject);
+            final progress = subjectProgress(subject);
+
+            return Container(
+              margin: const EdgeInsets.only(bottom: 13),
+              decoration: BoxDecoration(
+                color: const Color(0xFF151D32),
+                borderRadius: BorderRadius.circular(18),
+                border: Border.all(
+                  color: subject.color.withOpacity(0.20),
+                ),
+              ),
+              child: Theme(
+                data: Theme.of(context).copyWith(
+                  dividerColor: Colors.transparent,
+                ),
+                child: ExpansionTile(
+                  tilePadding: const EdgeInsets.symmetric(
+                    horizontal: 16,
+                    vertical: 8,
+                  ),
+                  childrenPadding: const EdgeInsets.fromLTRB(14, 0, 14, 14),
+                  leading: Container(
+                    width: 48,
+                    height: 48,
+                    alignment: Alignment.center,
+                    decoration: BoxDecoration(
+                      color: subject.color.withOpacity(0.13),
+                      borderRadius: BorderRadius.circular(14),
+                    ),
+                    child: Text(
+                      subject.icon,
+                      style: const TextStyle(fontSize: 23),
+                    ),
+                  ),
+                  title: Text(
+                    subject.name,
+                    style: const TextStyle(
+                      fontWeight: FontWeight.bold,
+                      fontSize: 16,
+                    ),
+                  ),
+                  subtitle: Padding(
+                    padding: const EdgeInsets.only(top: 8),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
+                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                          children: [
+                            Text(
+                              '$done / ${subject.topics.length} konu',
+                              style: TextStyle(
+                                fontSize: 12,
+                                color: Colors.grey.shade400,
+                              ),
+                            ),
+                            Text(
+                              percentage(progress),
+                              style: TextStyle(
+                                color: subject.color,
+                                fontWeight: FontWeight.bold,
+                                fontSize: 12,
+                              ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 7),
+                        ClipRRect(
+                          borderRadius: BorderRadius.circular(10),
+                          child: LinearProgressIndicator(
+                            value: progress,
+                            minHeight: 6,
+                            backgroundColor: Colors.white10,
+                            color: subject.color,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  children: [
+                    const Divider(color: Colors.white12),
+                    ...subject.topics.map((topic) {
+                      final key = '${subject.name}_$topic';
+                      final isDone = completed[key] ?? false;
+
+                      return CheckboxListTile(
+                        value: isDone,
+                        onChanged: (_) =>
+                            toggleTopic(subject.name, topic),
+                        activeColor: subject.color,
+                        checkColor: Colors.black,
+                        controlAffinity: ListTileControlAffinity.leading,
+                        contentPadding: EdgeInsets.zero,
+                        dense: true,
+                        title: Text(
+                          topic,
+                          style: TextStyle(
+                            fontSize: 14,
+                            color: isDone
+                                ? Colors.grey
+                                : Colors.white,
+                            decoration: isDone
+                                ? TextDecoration.lineThrough
+                                : TextDecoration.none,
+                          ),
+                        ),
+                      );
+                    }),
+                    if (progress == 1)
+                      Padding(
+                        padding: const EdgeInsets.all(10),
+                        child: Row(
+                          mainAxisAlignment: MainAxisAlignment.center,
+                          children: [
+                            Icon(Icons.emoji_events,
+                                color: subject.color),
+                            const SizedBox(width: 8),
+                            Text(
+                              'Bu dersi tamamladın!',
+                              style: TextStyle(
+                                color: subject.color,
+                                fontWeight: FontWeight.bold,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+            );
+          }),
+
+          const SizedBox(height: 20),
+          Center(
+            child: Text(
+              'Her gün biraz daha ileri! 💜',
+              style: TextStyle(
+                color: Colors.grey.shade500,
+                fontSize: 13,
+              ),
+            ),
+          ),
+          const SizedBox(height: 20),
+        ],
+      ),
+    );
+  }
+
+  Widget _statItem(IconData icon, String value, String label) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Row(
+          children: [
+            Icon(icon, size: 15, color: Colors.white70),
+            const SizedBox(width: 5),
+            Text(
+              value,
+              style: const TextStyle(
+                fontSize: 19,
+                fontWeight: FontWeight.bold,
+                color: Colors.white,
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 4),
+        Text(
+          label,
+          style: const TextStyle(
+            fontSize: 10,
+            color: Colors.white70,
+          ),
+        ),
+      ],
+    );
+  }
+}
