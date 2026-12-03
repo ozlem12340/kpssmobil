@@ -428,140 +428,277 @@ class _DashboardPageState extends State<DashboardPage> {
           const SizedBox(height: 14),
 
           // Ders kartları
-          ...subjects.map((subject) {
-            final done = subjectCompleted(subject);
-            final progress = subjectProgress(subject);
+          
+// PROFESYONEL DERS KARTLARI
+...subjects.map((subject) {
+  final done = subjectCompleted(subject);
+  final progress = subjectProgress(subject);
+  final remaining = subject.topics.length - done;
+  final isCompleted = progress == 1;
 
-            return Container(
-              margin: const EdgeInsets.only(bottom: 13),
-              decoration: BoxDecoration(
-                color: const Color(0xFF151D32),
-                borderRadius: BorderRadius.circular(18),
-                border: Border.all(
-                  color: subject.color.withOpacity(0.20),
+  return Container(
+    margin: const EdgeInsets.only(bottom: 16),
+    decoration: BoxDecoration(
+      color: const Color(0xFF151D32),
+      borderRadius: BorderRadius.circular(22),
+      border: Border.all(
+        color: subject.color.withOpacity(0.25),
+        width: 1,
+      ),
+      boxShadow: [
+        BoxShadow(
+          color: subject.color.withOpacity(0.06),
+          blurRadius: 18,
+          offset: const Offset(0, 7),
+        ),
+      ],
+    ),
+    child: Theme(
+      data: Theme.of(context).copyWith(
+        dividerColor: Colors.transparent,
+      ),
+      child: ExpansionTile(
+        tilePadding: const EdgeInsets.symmetric(
+          horizontal: 18,
+          vertical: 14,
+        ),
+        childrenPadding: const EdgeInsets.fromLTRB(
+          18, 0, 18, 18,
+        ),
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(22),
+        ),
+        collapsedShape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(22),
+        ),
+
+        leading: Container(
+          width: 54,
+          height: 54,
+          decoration: BoxDecoration(
+            color: subject.color.withOpacity(0.13),
+            borderRadius: BorderRadius.circular(17),
+            border: Border.all(
+              color: subject.color.withOpacity(0.25),
+            ),
+          ),
+          child: Center(
+            child: Text(
+              subject.icon,
+              style: const TextStyle(fontSize: 26),
+            ),
+          ),
+        ),
+
+        title: Row(
+          children: [
+            Expanded(
+              child: Text(
+                subject.name,
+                style: const TextStyle(
+                  fontSize: 17,
+                  fontWeight: FontWeight.bold,
+                  color: Colors.white,
                 ),
               ),
-              child: Theme(
-                data: Theme.of(context).copyWith(
-                  dividerColor: Colors.transparent,
+            ),
+            if (isCompleted)
+              Container(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 9,
+                  vertical: 5,
                 ),
-                child: ExpansionTile(
-                  tilePadding: const EdgeInsets.symmetric(
-                    horizontal: 16,
-                    vertical: 8,
-                  ),
-                  childrenPadding: const EdgeInsets.fromLTRB(14, 0, 14, 14),
-                  leading: Container(
-                    width: 48,
-                    height: 48,
-                    alignment: Alignment.center,
-                    decoration: BoxDecoration(
-                      color: subject.color.withOpacity(0.13),
-                      borderRadius: BorderRadius.circular(14),
-                    ),
-                    child: Text(
-                      subject.icon,
-                      style: const TextStyle(fontSize: 23),
-                    ),
-                  ),
-                  title: Text(
-                    subject.name,
-                    style: const TextStyle(
-                      fontWeight: FontWeight.bold,
-                      fontSize: 16,
-                    ),
-                  ),
-                  subtitle: Padding(
-                    padding: const EdgeInsets.only(top: 8),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Row(
-                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                          children: [
-                            Text(
-                              '$done / ${subject.topics.length} konu',
-                              style: TextStyle(
-                                fontSize: 12,
-                                color: Colors.grey.shade400,
-                              ),
-                            ),
-                            Text(
-                              percentage(progress),
-                              style: TextStyle(
-                                color: subject.color,
-                                fontWeight: FontWeight.bold,
-                                fontSize: 12,
-                              ),
-                            ),
-                          ],
-                        ),
-                        const SizedBox(height: 7),
-                        ClipRRect(
-                          borderRadius: BorderRadius.circular(10),
-                          child: LinearProgressIndicator(
-                            value: progress,
-                            minHeight: 6,
-                            backgroundColor: Colors.white10,
-                            color: subject.color,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
+                decoration: BoxDecoration(
+                  color: const Color(0xFF34D399).withOpacity(0.13),
+                  borderRadius: BorderRadius.circular(20),
+                ),
+                child: const Row(
                   children: [
-                    const Divider(color: Colors.white12),
-                    ...subject.topics.map((topic) {
-                      final key = '${subject.name}_$topic';
-                      final isDone = completed[key] ?? false;
-
-                      return CheckboxListTile(
-                        value: isDone,
-                        onChanged: (_) =>
-                            toggleTopic(subject.name, topic),
-                        activeColor: subject.color,
-                        checkColor: Colors.black,
-                        controlAffinity: ListTileControlAffinity.leading,
-                        contentPadding: EdgeInsets.zero,
-                        dense: true,
-                        title: Text(
-                          topic,
-                          style: TextStyle(
-                            fontSize: 14,
-                            color: isDone
-                                ? Colors.grey
-                                : Colors.white,
-                            decoration: isDone
-                                ? TextDecoration.lineThrough
-                                : TextDecoration.none,
-                          ),
-                        ),
-                      );
-                    }),
-                    if (progress == 1)
-                      Padding(
-                        padding: const EdgeInsets.all(10),
-                        child: Row(
-                          mainAxisAlignment: MainAxisAlignment.center,
-                          children: [
-                            Icon(Icons.emoji_events,
-                                color: subject.color),
-                            const SizedBox(width: 8),
-                            Text(
-                              'Bu dersi tamamladın!',
-                              style: TextStyle(
-                                color: subject.color,
-                                fontWeight: FontWeight.bold,
-                              ),
-                            ),
-                          ],
-                        ),
+                    Icon(
+                      Icons.verified_rounded,
+                      color: Color(0xFF34D399),
+                      size: 14,
+                    ),
+                    SizedBox(width: 4),
+                    Text(
+                      'Bitti',
+                      style: TextStyle(
+                        color: Color(0xFF34D399),
+                        fontSize: 11,
+                        fontWeight: FontWeight.bold,
                       ),
+                    ),
                   ],
+                ),
+              ),
+          ],
+        ),
+
+        subtitle: Padding(
+          padding: const EdgeInsets.only(top: 12),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  Text(
+                    '$done / ${subject.topics.length} konu tamamlandı',
+                    style: TextStyle(
+                      color: Colors.grey.shade400,
+                      fontSize: 11,
+                    ),
+                  ),
+                  Text(
+                    percentage(progress),
+                    style: TextStyle(
+                      color: subject.color,
+                      fontSize: 13,
+                      fontWeight: FontWeight.bold,
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 9),
+              ClipRRect(
+                borderRadius: BorderRadius.circular(20),
+                child: LinearProgressIndicator(
+                  value: progress,
+                  minHeight: 7,
+                  backgroundColor: Colors.white10,
+                  color: subject.color,
+                ),
+              ),
+            ],
+          ),
+        ),
+
+        children: [
+          const Divider(color: Colors.white12),
+          const SizedBox(height: 8),
+
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              const Text(
+                'KONU LİSTESİ',
+                style: TextStyle(
+                  color: Colors.white70,
+                  fontSize: 11,
+                  fontWeight: FontWeight.bold,
+                  letterSpacing: 1.2,
+                ),
+              ),
+              Text(
+                '$remaining konu kaldı',
+                style: TextStyle(
+                  color: subject.color,
+                  fontSize: 11,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ],
+          ),
+
+          const SizedBox(height: 12),
+
+          ...subject.topics.asMap().entries.map((entry) {
+            final index = entry.key;
+            final topic = entry.value;
+            final key = '${subject.name}_$topic';
+            final isDone = completed[key] ?? false;
+
+            return Container(
+              margin: const EdgeInsets.only(bottom: 8),
+              decoration: BoxDecoration(
+                color: isDone
+                    ? subject.color.withOpacity(0.07)
+                    : const Color(0xFF1C2740),
+                borderRadius: BorderRadius.circular(13),
+                border: Border.all(
+                  color: isDone
+                      ? subject.color.withOpacity(0.22)
+                      : Colors.white.withOpacity(0.04),
+                ),
+              ),
+              child: CheckboxListTile(
+                value: isDone,
+                onChanged: (_) {
+                  toggleTopic(subject.name, topic);
+                },
+                activeColor: subject.color,
+                checkColor: const Color(0xFF0B1020),
+                controlAffinity:
+                    ListTileControlAffinity.leading,
+                contentPadding: const EdgeInsets.symmetric(
+                  horizontal: 10,
+                ),
+                dense: true,
+                secondary: Text(
+                  '${index + 1}'.padLeft(2, '0'),
+                  style: TextStyle(
+                    color: isDone
+                        ? subject.color
+                        : Colors.grey.shade600,
+                    fontSize: 11,
+                    fontWeight: FontWeight.bold,
+                  ),
+                ),
+                title: Text(
+                  topic,
+                  style: TextStyle(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w500,
+                    color: isDone
+                        ? Colors.grey.shade500
+                        : Colors.white,
+                    decoration: isDone
+                        ? TextDecoration.lineThrough
+                        : TextDecoration.none,
+                  ),
                 ),
               ),
             );
           }),
+
+          if (isCompleted)
+            Container(
+              width: double.infinity,
+              margin: const EdgeInsets.only(top: 8),
+              padding: const EdgeInsets.all(15),
+              decoration: BoxDecoration(
+                color: const Color(0xFF34D399).withOpacity(0.10),
+                borderRadius: BorderRadius.circular(15),
+                border: Border.all(
+                  color: const Color(0xFF34D399).withOpacity(0.25),
+                ),
+              ),
+              child: const Row(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  Icon(
+                    Icons.emoji_events_rounded,
+                    color: Color(0xFF34D399),
+                    size: 21,
+                  ),
+                  SizedBox(width: 9),
+                  Text(
+                    'Tebrikler! Bu dersi tamamladın.',
+                    style: TextStyle(
+                      color: Color(0xFF34D399),
+                      fontWeight: FontWeight.bold,
+                      fontSize: 12,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+        ],
+      ),
+    ),
+  );
+}),
+
 
           const SizedBox(height: 20),
           Center(
