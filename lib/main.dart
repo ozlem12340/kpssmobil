@@ -1,4 +1,5 @@
-
+import 'dart:async';
+import 'dart:ui' show FontFeature;
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -208,26 +209,81 @@ class _DashboardPageState extends State<DashboardPage> {
 
   final Map<String, bool> completed = {};
 
+  // KRONOMETRE DEĞİŞKENLERİ
+  int _baseElapsedSeconds = 0;
+  DateTime? _sessionStartedAt;
+  bool _stopwatchRunning = false;
+  Timer? _stopwatchTimer;
+
+  int get _currentElapsedSeconds {
+    if (!_stopwatchRunning || _sessionStartedAt == null) {
+      return _baseElapsedSeconds;
+    }
+
+    return _baseElapsedSeconds +
+        DateTime.now().difference(_sessionStartedAt!).inSeconds;
+  }
+
+  String _formatDuration(int totalSeconds) {
+    final hours = totalSeconds ~/ 3600;
+    final minutes = (totalSeconds % 3600) ~/ 60;
+    final seconds = totalSeconds % 60;
+
+    return '${hours.toString().padLeft(2, '0')}:'
+        '${minutes.toString().padLeft(2, '0')}:'
+        '${seconds.toString().padLeft(2, '0')}';
+  }
+
+
   @override
   void initState() {
     super.initState();
     loadProgress();
   }
 
-  Future<void> loadProgress() async {
-    prefs = await SharedPreferences.getInstance();
 
-    for (final subject in subjects) {
-      for (final topic in subject.topics) {
-        final key = '${subject.name}_$topic';
-        completed[key] = prefs.getBool(key) ?? false;
-      }
-    }
+Future<void> loadProgress() async {
+  prefs = await SharedPreferences.getInstance();
 
-    if (mounted) {
-      setState(() => isLoading = false);
+  for (final subject in subjects) {
+    for (final topic in subject.topics) {
+      final key = '${subject.name}_$topic';
+      completed[key] = prefs.getBool(key) ?? false;
     }
   }
+
+  // KAYITLI KRONOMETRE BİLGİLERİNİ YÜKLE
+  _baseElapsedSeconds =
+      prefs.getInt('stopwatch_elapsed_seconds') ?? 0;
+
+  _stopwatchRunning =
+      prefs.getBool('stopwatch_running') ?? false;
+
+  final savedStartMillis =
+      prefs.getInt('stopwatch_start_millis');
+
+  if (_stopwatchRunning && savedStartMillis != null) {
+    _sessionStartedAt =
+        DateTime.fromMillisecondsSinceEpoch(savedStartMillis);
+
+    _stopwatchTimer = Timer.periodic(
+      const Duration(seconds: 1),
+      (_) {
+        if (mounted) {
+          setState(() {});
+        }
+      },
+    );
+  } else {
+    _stopwatchRunning = false;
+    _sessionStartedAt = null;
+  }
+
+  if (mounted) {
+    setState(() => isLoading = false);
+  }
+}
+
 
   Future<void> toggleTopic(String subject, String topic) async {
     final key = '${subject}_$topic';
@@ -238,6 +294,73 @@ class _DashboardPageState extends State<DashboardPage> {
     });
 
     await prefs.setBool(key, newValue);
+  }
+
+  // KRONOMETREYİ BAŞLAT / DEVAM ETTİR
+  Future<void> startStopwatch() async {
+    if (_stopwatchRunning) return;
+
+    _sessionStartedAt = DateTime.now();
+    _stopwatchRunning = true;
+
+    await prefs.setBool('stopwatch_running', true);
+    await prefs.setInt(
+      'stopwatch_start_millis',
+      _sessionStartedAt!.millisecondsSinceEpoch,
+    );
+
+    _stopwatchTimer?.cancel();
+
+    _stopwatchTimer = Timer.periodic(
+      const Duration(seconds: 1),
+      (_) {
+        if (mounted) {
+          setState(() {});
+        }
+      },
+    );
+
+    if (mounted) setState(() {});
+  }
+
+  // KRONOMETREYİ DURAKLAT
+  Future<void> pauseStopwatch() async {
+    if (!_stopwatchRunning) return;
+
+    _baseElapsedSeconds = _currentElapsedSeconds;
+    _stopwatchRunning = false;
+    _sessionStartedAt = null;
+
+    _stopwatchTimer?.cancel();
+
+    await prefs.setInt(
+      'stopwatch_elapsed_seconds',
+      _baseElapsedSeconds,
+    );
+    await prefs.setBool('stopwatch_running', false);
+
+    if (mounted) setState(() {});
+  }
+
+  // KRONOMETREYİ SIFIRLA
+  Future<void> resetStopwatch() async {
+    _stopwatchTimer?.cancel();
+
+    _baseElapsedSeconds = 0;
+    _sessionStartedAt = null;
+    _stopwatchRunning = false;
+
+    await prefs.setInt('stopwatch_elapsed_seconds', 0);
+    await prefs.setBool('stopwatch_running', false);
+    await prefs.remove('stopwatch_start_millis');
+
+    if (mounted) setState(() {});
+  }
+
+  @override
+  void dispose() {
+    _stopwatchTimer?.cancel();
+    super.dispose();
   }
 
   int get totalTopics =>
@@ -406,6 +529,11 @@ class _DashboardPageState extends State<DashboardPage> {
               ],
             ),
           ),
+
+             const SizedBox(height: 22),
+
+          // ÇALIŞMA KRONOMETRESİ
+          _buildStopwatchCard(),
 
           const SizedBox(height: 28),
 
@@ -711,6 +839,242 @@ class _DashboardPageState extends State<DashboardPage> {
             ),
           ),
           const SizedBox(height: 20),
+        ],
+      ),
+    );
+  }
+
+  // PROFESYONEL KRONOMETRE KARTI
+  Widget _buildStopwatchCard() {
+    final elapsed = _currentElapsedSeconds;
+
+    return Container(
+      padding: const EdgeInsets.all(21),
+      decoration: BoxDecoration(
+        color: const Color(0xFF151D32),
+        borderRadius: BorderRadius.circular(24),
+        border: Border.all(
+          color: const Color(0xFFA78BFA).withOpacity(0.25),
+        ),
+        boxShadow: [
+          BoxShadow(
+            color: Colors.deepPurple.withOpacity(0.08),
+            blurRadius: 20,
+            offset: const Offset(0, 7),
+          ),
+        ],
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Container(
+                width: 43,
+                height: 43,
+                decoration: BoxDecoration(
+                  color: const Color(0xFFA78BFA).withOpacity(0.15),
+                  borderRadius: BorderRadius.circular(13),
+                ),
+                child: const Icon(
+                  Icons.timer_rounded,
+                  color: Color(0xFFA78BFA),
+                  size: 24,
+                ),
+              ),
+              const SizedBox(width: 12),
+              const Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'Çalışma Kronometresi',
+                      style: TextStyle(
+                        fontSize: 16,
+                        fontWeight: FontWeight.bold,
+                        color: Colors.white,
+                      ),
+                    ),
+                    SizedBox(height: 4),
+                    Text(
+                      'Çalışma süreni takip et',
+                      style: TextStyle(
+                        fontSize: 11,
+                        color: Colors.white54,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              Container(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 10,
+                  vertical: 6,
+                ),
+                decoration: BoxDecoration(
+                  color: _stopwatchRunning
+                      ? const Color(0xFF34D399).withOpacity(0.12)
+                      : Colors.white.withOpacity(0.06),
+                  borderRadius: BorderRadius.circular(20),
+                ),
+                child: Row(
+                  children: [
+                    Icon(
+                      Icons.circle,
+                      size: 7,
+                      color: _stopwatchRunning
+                          ? const Color(0xFF34D399)
+                          : Colors.grey,
+                    ),
+                    const SizedBox(width: 6),
+                    Text(
+                      _stopwatchRunning ? 'Çalışıyor' : 'Hazır',
+                      style: TextStyle(
+                        fontSize: 10,
+                        fontWeight: FontWeight.bold,
+                        color: _stopwatchRunning
+                            ? const Color(0xFF34D399)
+                            : Colors.grey,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+
+          const SizedBox(height: 25),
+
+          Center(
+            child: Container(
+              width: double.infinity,
+              padding: const EdgeInsets.symmetric(
+                vertical: 22,
+                horizontal: 10,
+              ),
+              decoration: BoxDecoration(
+                gradient: const LinearGradient(
+                  colors: [
+                    Color(0xFF292044),
+                    Color(0xFF1B2340),
+                  ],
+                  begin: Alignment.topLeft,
+                  end: Alignment.bottomRight,
+                ),
+                borderRadius: BorderRadius.circular(19),
+              ),
+              child: Column(
+                children: [
+                  Text(
+                    _formatDuration(elapsed),
+                    style: const TextStyle(
+                      fontSize: 39,
+                      fontWeight: FontWeight.bold,
+                      color: Colors.white,
+                      letterSpacing: 2,
+                      fontFeatures: [
+                        FontFeature.tabularFigures(),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  const Text(
+                    'TOPLAM ÇALIŞMA SÜRESİ',
+                    style: TextStyle(
+                      fontSize: 10,
+                      letterSpacing: 1.5,
+                      color: Colors.white54,
+                      fontWeight: FontWeight.bold,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+
+          const SizedBox(height: 20),
+
+          Row(
+            children: [
+              Expanded(
+                flex: 2,
+                child: SizedBox(
+                  height: 49,
+                  child: FilledButton.icon(
+                    onPressed: _stopwatchRunning
+                        ? pauseStopwatch
+                        : startStopwatch,
+                    style: FilledButton.styleFrom(
+                      backgroundColor: const Color(0xFF7654D8),
+                      foregroundColor: Colors.white,
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(14),
+                      ),
+                    ),
+                    icon: Icon(
+                      _stopwatchRunning
+                          ? Icons.pause_rounded
+                          : Icons.play_arrow_rounded,
+                    ),
+                    label: Text(
+                      _stopwatchRunning ? 'Duraklat' : 'Başlat',
+                      style: const TextStyle(
+                        fontWeight: FontWeight.bold,
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: SizedBox(
+                  height: 49,
+                  child: OutlinedButton.icon(
+                    onPressed: resetStopwatch,
+                    style: OutlinedButton.styleFrom(
+                      foregroundColor: Colors.white70,
+                      side: const BorderSide(
+                        color: Colors.white24,
+                      ),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(14),
+                      ),
+                    ),
+                    icon: const Icon(
+                      Icons.refresh_rounded,
+                      size: 19,
+                    ),
+                    label: const Text(
+                      'Sıfırla',
+                      style: TextStyle(fontSize: 12),
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ),
+
+          const SizedBox(height: 14),
+
+          Row(
+            children: [
+              const Icon(
+                Icons.info_outline,
+                color: Color(0xFFA78BFA),
+                size: 15,
+              ),
+              const SizedBox(width: 7),
+              Expanded(
+                child: Text(
+                  'Çalışma süren otomatik olarak kaydedilir.',
+                  style: TextStyle(
+                    color: Colors.grey.shade500,
+                    fontSize: 10,
+                  ),
+                ),
+              ),
+            ],
+          ),
         ],
       ),
     );
