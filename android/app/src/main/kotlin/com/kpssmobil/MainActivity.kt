@@ -1,4 +1,4 @@
-package com.example.kpssmobil
+package com.kpssmobil
 
 import io.flutter.embedding.android.FlutterActivity
 
