@@ -3,8 +3,11 @@ import 'dart:ui' show FontFeature;
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
-void main() {
+import 'notification_service.dart';
+
+Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  await NotificationService.instance.init();
   runApp(const KPSSApp());
 }
 
@@ -215,6 +218,10 @@ class _DashboardPageState extends State<DashboardPage> {
   bool _stopwatchRunning = false;
   Timer? _stopwatchTimer;
 
+  // HATIRLATMA DEĞİŞKENLERİ
+  bool _reminderEnabled = false;
+  TimeOfDay _reminderTime = const TimeOfDay(hour: 20, minute: 0);
+
   int get _currentElapsedSeconds {
     if (!_stopwatchRunning || _sessionStartedAt == null) {
       return _baseElapsedSeconds;
@@ -234,56 +241,60 @@ class _DashboardPageState extends State<DashboardPage> {
         '${seconds.toString().padLeft(2, '0')}';
   }
 
-
   @override
   void initState() {
     super.initState();
     loadProgress();
   }
 
+  Future<void> loadProgress() async {
+    prefs = await SharedPreferences.getInstance();
 
-Future<void> loadProgress() async {
-  prefs = await SharedPreferences.getInstance();
+    for (final subject in subjects) {
+      for (final topic in subject.topics) {
+        final key = '${subject.name}_$topic';
+        completed[key] = prefs.getBool(key) ?? false;
+      }
+    }
 
-  for (final subject in subjects) {
-    for (final topic in subject.topics) {
-      final key = '${subject.name}_$topic';
-      completed[key] = prefs.getBool(key) ?? false;
+    // KAYITLI KRONOMETRE BİLGİLERİNİ YÜKLE
+    _baseElapsedSeconds = prefs.getInt('stopwatch_elapsed_seconds') ?? 0;
+
+    _stopwatchRunning = prefs.getBool('stopwatch_running') ?? false;
+
+    final savedStartMillis = prefs.getInt('stopwatch_start_millis');
+
+    if (_stopwatchRunning && savedStartMillis != null) {
+      _sessionStartedAt =
+          DateTime.fromMillisecondsSinceEpoch(savedStartMillis);
+
+      _stopwatchTimer = Timer.periodic(
+        const Duration(seconds: 1),
+        (_) {
+          if (mounted) {
+            setState(() {});
+          }
+        },
+      );
+    } else {
+      _stopwatchRunning = false;
+      _sessionStartedAt = null;
+    }
+
+    // KAYITLI HATIRLATMAYI YÜKLE / GERİ KUR
+    try {
+      await NotificationService.instance.restoreOnStart();
+      final r = await NotificationService.instance.loadPrefs();
+      _reminderEnabled = r.enabled;
+      _reminderTime = r.time;
+    } catch (e) {
+      debugPrint('Hatırlatma yüklenemedi: $e');
+    }
+
+    if (mounted) {
+      setState(() => isLoading = false);
     }
   }
-
-  // KAYITLI KRONOMETRE BİLGİLERİNİ YÜKLE
-  _baseElapsedSeconds =
-      prefs.getInt('stopwatch_elapsed_seconds') ?? 0;
-
-  _stopwatchRunning =
-      prefs.getBool('stopwatch_running') ?? false;
-
-  final savedStartMillis =
-      prefs.getInt('stopwatch_start_millis');
-
-  if (_stopwatchRunning && savedStartMillis != null) {
-    _sessionStartedAt =
-        DateTime.fromMillisecondsSinceEpoch(savedStartMillis);
-
-    _stopwatchTimer = Timer.periodic(
-      const Duration(seconds: 1),
-      (_) {
-        if (mounted) {
-          setState(() {});
-        }
-      },
-    );
-  } else {
-    _stopwatchRunning = false;
-    _sessionStartedAt = null;
-  }
-
-  if (mounted) {
-    setState(() => isLoading = false);
-  }
-}
-
 
   Future<void> toggleTopic(String subject, String topic) async {
     final key = '${subject}_$topic';
@@ -357,6 +368,110 @@ Future<void> loadProgress() async {
     if (mounted) setState(() {});
   }
 
+  // ---------------- HATIRLATMA ----------------
+
+  void _snack(String msg) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(SnackBar(content: Text(msg)));
+  }
+
+  Future<void> _showPermissionDialog() async {
+    if (!mounted) return;
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Bildirim izni gerekli'),
+        content: const Text(
+          'Hatırlatma gönderebilmemiz için bildirim iznini açman gerekiyor.\n\n'
+          'Ayarlar > Bildirimler bölümünden KPSS Takip için bildirimleri aç.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('Vazgeç'),
+          ),
+          FilledButton(
+            onPressed: () {
+              Navigator.pop(ctx);
+              NotificationService.instance.openSettings();
+            },
+            child: const Text('Ayarları Aç'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  /// İzin akışı + zamanlama. Başarılıysa true.
+  Future<bool> _ensurePermissionAndSchedule(TimeOfDay time) async {
+    final svc = NotificationService.instance;
+
+    var granted = await svc.hasPermission();
+    if (!granted) {
+      if (await svc.isPermanentlyDenied()) {
+        await _showPermissionDialog();
+        return false;
+      }
+      granted = await svc.requestPermission();
+      if (!granted) {
+        await _showPermissionDialog();
+        return false;
+      }
+    }
+
+    final ok = await svc.scheduleDaily(time);
+    if (!ok) _snack('Hatırlatma kurulamadı. Lütfen tekrar dene.');
+    return ok;
+  }
+
+  Future<void> _toggleReminder(bool value) async {
+    if (value) {
+      final ok = await _ensurePermissionAndSchedule(_reminderTime);
+      if (!mounted) return;
+      setState(() => _reminderEnabled = ok);
+      if (ok) {
+        _snack(
+          'Her gün ${_reminderTime.format(context)} için hatırlatma kuruldu.',
+        );
+      }
+    } else {
+      await NotificationService.instance.cancelReminder();
+      if (!mounted) return;
+      setState(() => _reminderEnabled = false);
+      _snack('Hatırlatma kapatıldı.');
+    }
+  }
+
+  Future<void> _pickReminderTime() async {
+    final picked = await showTimePicker(
+      context: context,
+      initialTime: _reminderTime,
+      helpText: 'Hatırlatma saati',
+      builder: (ctx, child) => MediaQuery(
+        data: MediaQuery.of(ctx).copyWith(alwaysUse24HourFormat: true),
+        child: child!,
+      ),
+    );
+    if (picked == null || !mounted) return;
+
+    setState(() => _reminderTime = picked);
+
+    if (_reminderEnabled) {
+      final ok = await _ensurePermissionAndSchedule(picked);
+      if (!mounted) return;
+      setState(() => _reminderEnabled = ok);
+      if (ok) {
+        _snack('Hatırlatma ${picked.format(context)} olarak güncellendi.');
+      }
+    } else {
+      // Sadece saati kaydet; hatırlatma açılınca kullanılacak
+      await prefs.setInt('reminder_hour', picked.hour);
+      await prefs.setInt('reminder_minute', picked.minute);
+    }
+  }
+
   @override
   void dispose() {
     _stopwatchTimer?.cancel();
@@ -366,8 +481,7 @@ Future<void> loadProgress() async {
   int get totalTopics =>
       subjects.fold(0, (sum, subject) => sum + subject.topics.length);
 
-  int get completedTopics =>
-      completed.values.where((value) => value).length;
+  int get completedTopics => completed.values.where((value) => value).length;
 
   double get overallProgress =>
       totalTopics == 0 ? 0 : completedTopics / totalTopics;
@@ -530,10 +644,15 @@ Future<void> loadProgress() async {
             ),
           ),
 
-             const SizedBox(height: 22),
+          const SizedBox(height: 22),
 
           // ÇALIŞMA KRONOMETRESİ
           _buildStopwatchCard(),
+
+          const SizedBox(height: 16),
+
+          // GÜNLÜK HATIRLATMA
+          _buildReminderCard(),
 
           const SizedBox(height: 28),
 
@@ -555,278 +674,270 @@ Future<void> loadProgress() async {
           ),
           const SizedBox(height: 14),
 
-          // Ders kartları
-          
-// PROFESYONEL DERS KARTLARI
-...subjects.map((subject) {
-  final done = subjectCompleted(subject);
-  final progress = subjectProgress(subject);
-  final remaining = subject.topics.length - done;
-  final isCompleted = progress == 1;
+          // PROFESYONEL DERS KARTLARI
+          ...subjects.map((subject) {
+            final done = subjectCompleted(subject);
+            final progress = subjectProgress(subject);
+            final remaining = subject.topics.length - done;
+            final isCompleted = progress == 1;
 
-  return Container(
-    margin: const EdgeInsets.only(bottom: 16),
-    decoration: BoxDecoration(
-      color: const Color(0xFF151D32),
-      borderRadius: BorderRadius.circular(22),
-      border: Border.all(
-        color: subject.color.withOpacity(0.25),
-        width: 1,
-      ),
-      boxShadow: [
-        BoxShadow(
-          color: subject.color.withOpacity(0.06),
-          blurRadius: 18,
-          offset: const Offset(0, 7),
-        ),
-      ],
-    ),
-    child: Theme(
-      data: Theme.of(context).copyWith(
-        dividerColor: Colors.transparent,
-      ),
-      child: ExpansionTile(
-        tilePadding: const EdgeInsets.symmetric(
-          horizontal: 18,
-          vertical: 14,
-        ),
-        childrenPadding: const EdgeInsets.fromLTRB(
-          18, 0, 18, 18,
-        ),
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(22),
-        ),
-        collapsedShape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(22),
-        ),
-
-        leading: Container(
-          width: 54,
-          height: 54,
-          decoration: BoxDecoration(
-            color: subject.color.withOpacity(0.13),
-            borderRadius: BorderRadius.circular(17),
-            border: Border.all(
-              color: subject.color.withOpacity(0.25),
-            ),
-          ),
-          child: Center(
-            child: Text(
-              subject.icon,
-              style: const TextStyle(fontSize: 26),
-            ),
-          ),
-        ),
-
-        title: Row(
-          children: [
-            Expanded(
-              child: Text(
-                subject.name,
-                style: const TextStyle(
-                  fontSize: 17,
-                  fontWeight: FontWeight.bold,
-                  color: Colors.white,
+            return Container(
+              margin: const EdgeInsets.only(bottom: 16),
+              decoration: BoxDecoration(
+                color: const Color(0xFF151D32),
+                borderRadius: BorderRadius.circular(22),
+                border: Border.all(
+                  color: subject.color.withOpacity(0.25),
+                  width: 1,
                 ),
-              ),
-            ),
-            if (isCompleted)
-              Container(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 9,
-                  vertical: 5,
-                ),
-                decoration: BoxDecoration(
-                  color: const Color(0xFF34D399).withOpacity(0.13),
-                  borderRadius: BorderRadius.circular(20),
-                ),
-                child: const Row(
-                  children: [
-                    Icon(
-                      Icons.verified_rounded,
-                      color: Color(0xFF34D399),
-                      size: 14,
-                    ),
-                    SizedBox(width: 4),
-                    Text(
-                      'Bitti',
-                      style: TextStyle(
-                        color: Color(0xFF34D399),
-                        fontSize: 11,
-                        fontWeight: FontWeight.bold,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-          ],
-        ),
-
-        subtitle: Padding(
-          padding: const EdgeInsets.only(top: 12),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                children: [
-                  Text(
-                    '$done / ${subject.topics.length} konu tamamlandı',
-                    style: TextStyle(
-                      color: Colors.grey.shade400,
-                      fontSize: 11,
-                    ),
-                  ),
-                  Text(
-                    percentage(progress),
-                    style: TextStyle(
-                      color: subject.color,
-                      fontSize: 13,
-                      fontWeight: FontWeight.bold,
-                    ),
+                boxShadow: [
+                  BoxShadow(
+                    color: subject.color.withOpacity(0.06),
+                    blurRadius: 18,
+                    offset: const Offset(0, 7),
                   ),
                 ],
               ),
-              const SizedBox(height: 9),
-              ClipRRect(
-                borderRadius: BorderRadius.circular(20),
-                child: LinearProgressIndicator(
-                  value: progress,
-                  minHeight: 7,
-                  backgroundColor: Colors.white10,
-                  color: subject.color,
+              child: Theme(
+                data: Theme.of(context).copyWith(
+                  dividerColor: Colors.transparent,
                 ),
-              ),
-            ],
-          ),
-        ),
-
-        children: [
-          const Divider(color: Colors.white12),
-          const SizedBox(height: 8),
-
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children: [
-              const Text(
-                'KONU LİSTESİ',
-                style: TextStyle(
-                  color: Colors.white70,
-                  fontSize: 11,
-                  fontWeight: FontWeight.bold,
-                  letterSpacing: 1.2,
-                ),
-              ),
-              Text(
-                '$remaining konu kaldı',
-                style: TextStyle(
-                  color: subject.color,
-                  fontSize: 11,
-                  fontWeight: FontWeight.w600,
-                ),
-              ),
-            ],
-          ),
-
-          const SizedBox(height: 12),
-
-          ...subject.topics.asMap().entries.map((entry) {
-            final index = entry.key;
-            final topic = entry.value;
-            final key = '${subject.name}_$topic';
-            final isDone = completed[key] ?? false;
-
-            return Container(
-              margin: const EdgeInsets.only(bottom: 8),
-              decoration: BoxDecoration(
-                color: isDone
-                    ? subject.color.withOpacity(0.07)
-                    : const Color(0xFF1C2740),
-                borderRadius: BorderRadius.circular(13),
-                border: Border.all(
-                  color: isDone
-                      ? subject.color.withOpacity(0.22)
-                      : Colors.white.withOpacity(0.04),
-                ),
-              ),
-              child: CheckboxListTile(
-                value: isDone,
-                onChanged: (_) {
-                  toggleTopic(subject.name, topic);
-                },
-                activeColor: subject.color,
-                checkColor: const Color(0xFF0B1020),
-                controlAffinity:
-                    ListTileControlAffinity.leading,
-                contentPadding: const EdgeInsets.symmetric(
-                  horizontal: 10,
-                ),
-                dense: true,
-                secondary: Text(
-                  '${index + 1}'.padLeft(2, '0'),
-                  style: TextStyle(
-                    color: isDone
-                        ? subject.color
-                        : Colors.grey.shade600,
-                    fontSize: 11,
-                    fontWeight: FontWeight.bold,
+                child: ExpansionTile(
+                  tilePadding: const EdgeInsets.symmetric(
+                    horizontal: 18,
+                    vertical: 14,
                   ),
-                ),
-                title: Text(
-                  topic,
-                  style: TextStyle(
-                    fontSize: 13,
-                    fontWeight: FontWeight.w500,
-                    color: isDone
-                        ? Colors.grey.shade500
-                        : Colors.white,
-                    decoration: isDone
-                        ? TextDecoration.lineThrough
-                        : TextDecoration.none,
+                  childrenPadding: const EdgeInsets.fromLTRB(
+                    18,
+                    0,
+                    18,
+                    18,
                   ),
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(22),
+                  ),
+                  collapsedShape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(22),
+                  ),
+                  leading: Container(
+                    width: 54,
+                    height: 54,
+                    decoration: BoxDecoration(
+                      color: subject.color.withOpacity(0.13),
+                      borderRadius: BorderRadius.circular(17),
+                      border: Border.all(
+                        color: subject.color.withOpacity(0.25),
+                      ),
+                    ),
+                    child: Center(
+                      child: Text(
+                        subject.icon,
+                        style: const TextStyle(fontSize: 26),
+                      ),
+                    ),
+                  ),
+                  title: Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          subject.name,
+                          style: const TextStyle(
+                            fontSize: 17,
+                            fontWeight: FontWeight.bold,
+                            color: Colors.white,
+                          ),
+                        ),
+                      ),
+                      if (isCompleted)
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 9,
+                            vertical: 5,
+                          ),
+                          decoration: BoxDecoration(
+                            color:
+                                const Color(0xFF34D399).withOpacity(0.13),
+                            borderRadius: BorderRadius.circular(20),
+                          ),
+                          child: const Row(
+                            children: [
+                              Icon(
+                                Icons.verified_rounded,
+                                color: Color(0xFF34D399),
+                                size: 14,
+                              ),
+                              SizedBox(width: 4),
+                              Text(
+                                'Bitti',
+                                style: TextStyle(
+                                  color: Color(0xFF34D399),
+                                  fontSize: 11,
+                                  fontWeight: FontWeight.bold,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                    ],
+                  ),
+                  subtitle: Padding(
+                    padding: const EdgeInsets.only(top: 12),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
+                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                          children: [
+                            Text(
+                              '$done / ${subject.topics.length} konu tamamlandı',
+                              style: TextStyle(
+                                color: Colors.grey.shade400,
+                                fontSize: 11,
+                              ),
+                            ),
+                            Text(
+                              percentage(progress),
+                              style: TextStyle(
+                                color: subject.color,
+                                fontSize: 13,
+                                fontWeight: FontWeight.bold,
+                              ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 9),
+                        ClipRRect(
+                          borderRadius: BorderRadius.circular(20),
+                          child: LinearProgressIndicator(
+                            value: progress,
+                            minHeight: 7,
+                            backgroundColor: Colors.white10,
+                            color: subject.color,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  children: [
+                    const Divider(color: Colors.white12),
+                    const SizedBox(height: 8),
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        const Text(
+                          'KONU LİSTESİ',
+                          style: TextStyle(
+                            color: Colors.white70,
+                            fontSize: 11,
+                            fontWeight: FontWeight.bold,
+                            letterSpacing: 1.2,
+                          ),
+                        ),
+                        Text(
+                          '$remaining konu kaldı',
+                          style: TextStyle(
+                            color: subject.color,
+                            fontSize: 11,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 12),
+                    ...subject.topics.asMap().entries.map((entry) {
+                      final index = entry.key;
+                      final topic = entry.value;
+                      final key = '${subject.name}_$topic';
+                      final isDone = completed[key] ?? false;
+
+                      return Container(
+                        margin: const EdgeInsets.only(bottom: 8),
+                        decoration: BoxDecoration(
+                          color: isDone
+                              ? subject.color.withOpacity(0.07)
+                              : const Color(0xFF1C2740),
+                          borderRadius: BorderRadius.circular(13),
+                          border: Border.all(
+                            color: isDone
+                                ? subject.color.withOpacity(0.22)
+                                : Colors.white.withOpacity(0.04),
+                          ),
+                        ),
+                        child: CheckboxListTile(
+                          value: isDone,
+                          onChanged: (_) {
+                            toggleTopic(subject.name, topic);
+                          },
+                          activeColor: subject.color,
+                          checkColor: const Color(0xFF0B1020),
+                          controlAffinity: ListTileControlAffinity.leading,
+                          contentPadding: const EdgeInsets.symmetric(
+                            horizontal: 10,
+                          ),
+                          dense: true,
+                          secondary: Text(
+                            '${index + 1}'.padLeft(2, '0'),
+                            style: TextStyle(
+                              color: isDone
+                                  ? subject.color
+                                  : Colors.grey.shade600,
+                              fontSize: 11,
+                              fontWeight: FontWeight.bold,
+                            ),
+                          ),
+                          title: Text(
+                            topic,
+                            style: TextStyle(
+                              fontSize: 13,
+                              fontWeight: FontWeight.w500,
+                              color: isDone
+                                  ? Colors.grey.shade500
+                                  : Colors.white,
+                              decoration: isDone
+                                  ? TextDecoration.lineThrough
+                                  : TextDecoration.none,
+                            ),
+                          ),
+                        ),
+                      );
+                    }),
+                    if (isCompleted)
+                      Container(
+                        width: double.infinity,
+                        margin: const EdgeInsets.only(top: 8),
+                        padding: const EdgeInsets.all(15),
+                        decoration: BoxDecoration(
+                          color: const Color(0xFF34D399).withOpacity(0.10),
+                          borderRadius: BorderRadius.circular(15),
+                          border: Border.all(
+                            color: const Color(0xFF34D399).withOpacity(0.25),
+                          ),
+                        ),
+                        child: const Row(
+                          mainAxisAlignment: MainAxisAlignment.center,
+                          children: [
+                            Icon(
+                              Icons.emoji_events_rounded,
+                              color: Color(0xFF34D399),
+                              size: 21,
+                            ),
+                            SizedBox(width: 9),
+                            Text(
+                              'Tebrikler! Bu dersi tamamladın.',
+                              style: TextStyle(
+                                color: Color(0xFF34D399),
+                                fontWeight: FontWeight.bold,
+                                fontSize: 12,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                  ],
                 ),
               ),
             );
           }),
-
-          if (isCompleted)
-            Container(
-              width: double.infinity,
-              margin: const EdgeInsets.only(top: 8),
-              padding: const EdgeInsets.all(15),
-              decoration: BoxDecoration(
-                color: const Color(0xFF34D399).withOpacity(0.10),
-                borderRadius: BorderRadius.circular(15),
-                border: Border.all(
-                  color: const Color(0xFF34D399).withOpacity(0.25),
-                ),
-              ),
-              child: const Row(
-                mainAxisAlignment: MainAxisAlignment.center,
-                children: [
-                  Icon(
-                    Icons.emoji_events_rounded,
-                    color: Color(0xFF34D399),
-                    size: 21,
-                  ),
-                  SizedBox(width: 9),
-                  Text(
-                    'Tebrikler! Bu dersi tamamladın.',
-                    style: TextStyle(
-                      color: Color(0xFF34D399),
-                      fontWeight: FontWeight.bold,
-                      fontSize: 12,
-                    ),
-                  ),
-                ],
-              ),
-            ),
-        ],
-      ),
-    ),
-  );
-}),
-
 
           const SizedBox(height: 20),
           Center(
@@ -839,6 +950,86 @@ Future<void> loadProgress() async {
             ),
           ),
           const SizedBox(height: 20),
+        ],
+      ),
+    );
+  }
+
+  // GÜNLÜK HATIRLATMA KARTI
+  Widget _buildReminderCard() {
+    final timeText = '${_reminderTime.hour.toString().padLeft(2, '0')}:'
+        '${_reminderTime.minute.toString().padLeft(2, '0')}';
+
+    return Container(
+      padding: const EdgeInsets.all(18),
+      decoration: BoxDecoration(
+        color: const Color(0xFF151D32),
+        borderRadius: BorderRadius.circular(24),
+        border: Border.all(
+          color: const Color(0xFFFBBF24).withOpacity(0.25),
+        ),
+      ),
+      child: Row(
+        children: [
+          Container(
+            width: 43,
+            height: 43,
+            decoration: BoxDecoration(
+              color: const Color(0xFFFBBF24).withOpacity(0.15),
+              borderRadius: BorderRadius.circular(13),
+            ),
+            child: const Icon(
+              Icons.notifications_active_rounded,
+              color: Color(0xFFFBBF24),
+              size: 24,
+            ),
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text(
+                  'Günlük Hatırlatma',
+                  style: TextStyle(
+                    fontSize: 16,
+                    fontWeight: FontWeight.bold,
+                    color: Colors.white,
+                  ),
+                ),
+                const SizedBox(height: 4),
+                InkWell(
+                  onTap: _pickReminderTime,
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 4),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Text(
+                          'Her gün $timeText',
+                          style: const TextStyle(
+                            color: Color(0xFFFBBF24),
+                            fontWeight: FontWeight.w600,
+                            fontSize: 13,
+                          ),
+                        ),
+                        const SizedBox(width: 4),
+                        const Icon(
+                          Icons.edit_rounded,
+                          size: 14,
+                          color: Color(0xFFFBBF24),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+          Switch(
+            value: _reminderEnabled,
+            onChanged: _toggleReminder,
+          ),
         ],
       ),
     );
@@ -942,9 +1133,7 @@ Future<void> loadProgress() async {
               ),
             ],
           ),
-
           const SizedBox(height: 25),
-
           Center(
             child: Container(
               width: double.infinity,
@@ -991,9 +1180,7 @@ Future<void> loadProgress() async {
               ),
             ),
           ),
-
           const SizedBox(height: 20),
-
           Row(
             children: [
               Expanded(
@@ -1001,9 +1188,8 @@ Future<void> loadProgress() async {
                 child: SizedBox(
                   height: 49,
                   child: FilledButton.icon(
-                    onPressed: _stopwatchRunning
-                        ? pauseStopwatch
-                        : startStopwatch,
+                    onPressed:
+                        _stopwatchRunning ? pauseStopwatch : startStopwatch,
                     style: FilledButton.styleFrom(
                       backgroundColor: const Color(0xFF7654D8),
                       foregroundColor: Colors.white,
@@ -1053,9 +1239,7 @@ Future<void> loadProgress() async {
               ),
             ],
           ),
-
           const SizedBox(height: 14),
-
           Row(
             children: [
               const Icon(
