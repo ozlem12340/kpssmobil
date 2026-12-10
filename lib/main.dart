@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:ui' show FontFeature;
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -218,6 +219,37 @@ class _DashboardPageState extends State<DashboardPage> {
   bool _stopwatchRunning = false;
   Timer? _stopwatchTimer;
 
+  // İSTATİSTİK DEĞİŞKENLERİ
+  // Anahtar: 'yyyy-MM-dd', değer: o gün çalışılan saniye
+  Map<String, int> _dailySeconds = {};
+  // 0 = bu hafta, -1 = geçen hafta, ...
+  int _weekOffset = 0;
+
+  static const List<String> _weekdayShort = [
+    'Pzt',
+    'Sal',
+    'Çar',
+    'Per',
+    'Cum',
+    'Cmt',
+    'Paz',
+  ];
+
+  static const List<String> _monthShort = [
+    'Oca',
+    'Şub',
+    'Mar',
+    'Nis',
+    'May',
+    'Haz',
+    'Tem',
+    'Ağu',
+    'Eyl',
+    'Eki',
+    'Kas',
+    'Ara',
+  ];
+
   // HATIRLATMA DEĞİŞKENLERİ
   bool _reminderEnabled = false;
   TimeOfDay _reminderTime = const TimeOfDay(hour: 20, minute: 0);
@@ -241,6 +273,118 @@ class _DashboardPageState extends State<DashboardPage> {
         '${seconds.toString().padLeft(2, '0')}';
   }
 
+  // ---------------- İSTATİSTİK YARDIMCILARI ----------------
+
+  String _dayKey(DateTime d) =>
+      '${d.year.toString().padLeft(4, '0')}-'
+      '${d.month.toString().padLeft(2, '0')}-'
+      '${d.day.toString().padLeft(2, '0')}';
+
+  /// Bir oturumu gece yarısı sınırlarına göre günlere böler.
+  Map<String, int> _splitSession(DateTime start, DateTime end) {
+    final result = <String, int>{};
+    var cursor = start;
+
+    while (cursor.isBefore(end)) {
+      final nextMidnight = DateTime(cursor.year, cursor.month, cursor.day + 1);
+      final segmentEnd = nextMidnight.isBefore(end) ? nextMidnight : end;
+      final secs = segmentEnd.difference(cursor).inSeconds;
+
+      if (secs > 0) {
+        final key = _dayKey(cursor);
+        result[key] = (result[key] ?? 0) + secs;
+      }
+      cursor = segmentEnd;
+    }
+
+    return result;
+  }
+
+  /// Çalışmakta olan oturumun (henüz kaydedilmemiş) günlere dağılımı.
+  Map<String, int> _liveSessionSplit() {
+    if (!_stopwatchRunning || _sessionStartedAt == null) return const {};
+    return _splitSession(_sessionStartedAt!, DateTime.now());
+  }
+
+  int _secondsForDay(DateTime day, Map<String, int> live) {
+    final key = _dayKey(day);
+    return (_dailySeconds[key] ?? 0) + (live[key] ?? 0);
+  }
+
+  Future<void> _saveDailyStats() async {
+    // Yaklaşık 1 yıldan eski kayıtları temizle
+    final limit = DateTime.now().subtract(const Duration(days: 400));
+    final limitKey = _dayKey(limit);
+    _dailySeconds.removeWhere((key, _) => key.compareTo(limitKey) < 0);
+
+    await prefs.setString('daily_seconds', jsonEncode(_dailySeconds));
+  }
+
+  /// Çalışan oturumu günlük istatistiklere işler (duraklat / sıfırla'da çağrılır).
+  Future<void> _commitSessionToStats() async {
+    if (!_stopwatchRunning || _sessionStartedAt == null) return;
+
+    final split = _splitSession(_sessionStartedAt!, DateTime.now());
+    if (split.isEmpty) return;
+
+    split.forEach((key, secs) {
+      _dailySeconds[key] = (_dailySeconds[key] ?? 0) + secs;
+    });
+
+    await _saveDailyStats();
+  }
+
+  /// Seçili haftanın pazartesi günü.
+  DateTime get _selectedWeekStart {
+    final now = DateTime.now();
+    final monday = DateTime(now.year, now.month, now.day - (now.weekday - 1));
+    return DateTime(monday.year, monday.month, monday.day + _weekOffset * 7);
+  }
+
+  String _formatShort(int seconds) {
+    if (seconds <= 0) return '0 dk';
+    if (seconds < 60) return '$seconds sn';
+
+    final h = seconds ~/ 3600;
+    final m = (seconds % 3600) ~/ 60;
+
+    if (h == 0) return '$m dk';
+    if (m == 0) return '$h sa';
+    return '$h sa $m dk';
+  }
+
+  /// Grafik üstü için çok kısa biçim.
+  String _formatCompact(int seconds) {
+    if (seconds <= 0) return '';
+    if (seconds >= 3600) {
+      return '${(seconds / 3600).toStringAsFixed(1)}sa';
+    }
+    final m = seconds ~/ 60;
+    return m == 0 ? '<1dk' : '${m}dk';
+  }
+
+  /// Bugünden geriye doğru, çalışma yapılan ardışık gün sayısı.
+  int _currentStreak(Map<String, int> live) {
+    final now = DateTime.now();
+    var streak = 0;
+
+    for (var i = 0; i < 365; i++) {
+      final day = DateTime(now.year, now.month, now.day - i);
+      final secs = _secondsForDay(day, live);
+
+      if (secs > 0) {
+        streak++;
+      } else if (i == 0) {
+        // Bugün henüz çalışılmadıysa seriyi bozma, dünden say.
+        continue;
+      } else {
+        break;
+      }
+    }
+
+    return streak;
+  }
+
   @override
   void initState() {
     super.initState();
@@ -255,6 +399,20 @@ class _DashboardPageState extends State<DashboardPage> {
         final key = '${subject.name}_$topic';
         completed[key] = prefs.getBool(key) ?? false;
       }
+    }
+
+    // KAYITLI GÜNLÜK İSTATİSTİKLERİ YÜKLE
+    try {
+      final raw = prefs.getString('daily_seconds');
+      if (raw != null && raw.isNotEmpty) {
+        final decoded = jsonDecode(raw) as Map<String, dynamic>;
+        _dailySeconds = decoded.map(
+          (key, value) => MapEntry(key, (value as num).toInt()),
+        );
+      }
+    } catch (e) {
+      debugPrint('İstatistikler yüklenemedi: $e');
+      _dailySeconds = {};
     }
 
     // KAYITLI KRONOMETRE BİLGİLERİNİ YÜKLE
@@ -338,6 +496,9 @@ class _DashboardPageState extends State<DashboardPage> {
   Future<void> pauseStopwatch() async {
     if (!_stopwatchRunning) return;
 
+    // Oturumu günlük istatistiklere işle (durumu değiştirmeden önce)
+    await _commitSessionToStats();
+
     _baseElapsedSeconds = _currentElapsedSeconds;
     _stopwatchRunning = false;
     _sessionStartedAt = null;
@@ -349,12 +510,16 @@ class _DashboardPageState extends State<DashboardPage> {
       _baseElapsedSeconds,
     );
     await prefs.setBool('stopwatch_running', false);
+    await prefs.remove('stopwatch_start_millis');
 
     if (mounted) setState(() {});
   }
 
   // KRONOMETREYİ SIFIRLA
   Future<void> resetStopwatch() async {
+    // Çalışıyorsa, o ana kadarki süre istatistiklerde kalsın
+    await _commitSessionToStats();
+
     _stopwatchTimer?.cancel();
 
     _baseElapsedSeconds = 0;
@@ -648,6 +813,11 @@ class _DashboardPageState extends State<DashboardPage> {
 
           // ÇALIŞMA KRONOMETRESİ
           _buildStopwatchCard(),
+
+          const SizedBox(height: 16),
+
+          // GÜNLÜK VE HAFTALIK İSTATİSTİKLER
+          _buildStatsCard(),
 
           const SizedBox(height: 16),
 
@@ -952,6 +1122,344 @@ class _DashboardPageState extends State<DashboardPage> {
           const SizedBox(height: 20),
         ],
       ),
+    );
+  }
+
+  // GÜNLÜK VE HAFTALIK İSTATİSTİK KARTI
+  Widget _buildStatsCard() {
+    const accent = Color(0xFF38BDF8);
+    const barMaxHeight = 100.0;
+
+    final now = DateTime.now();
+    final today = DateTime(now.year, now.month, now.day);
+    final live = _liveSessionSplit();
+
+    final weekStart = _selectedWeekStart;
+    final weekDays = List.generate(
+      7,
+      (i) => DateTime(weekStart.year, weekStart.month, weekStart.day + i),
+    );
+    final values = weekDays.map((d) => _secondsForDay(d, live)).toList();
+
+    final weekTotal = values.fold<int>(0, (a, b) => a + b);
+    final todaySeconds = _secondsForDay(today, live);
+
+    // Ortalama: bu hafta için geçen günler, geçmiş haftalar için 7 gün
+    final daysCounted = _weekOffset == 0 ? now.weekday : 7;
+    final avgSeconds = daysCounted == 0 ? 0 : weekTotal ~/ daysCounted;
+
+    var bestIndex = -1;
+    var bestValue = 0;
+    for (var i = 0; i < values.length; i++) {
+      if (values[i] > bestValue) {
+        bestValue = values[i];
+        bestIndex = i;
+      }
+    }
+
+    // Grafik ölçeği: en az 30 dakikalık eksen
+    final maxValue = values.fold<int>(1800, (a, b) => b > a ? b : a);
+
+    final weekEnd = weekDays.last;
+    final rangeLabel =
+        '${weekStart.day} ${_monthShort[weekStart.month - 1]} – '
+        '${weekEnd.day} ${_monthShort[weekEnd.month - 1]}';
+    final weekTitle = _weekOffset == 0
+        ? 'Bu hafta'
+        : _weekOffset == -1
+            ? 'Geçen hafta'
+            : rangeLabel;
+
+    return Container(
+      padding: const EdgeInsets.all(21),
+      decoration: BoxDecoration(
+        color: const Color(0xFF151D32),
+        borderRadius: BorderRadius.circular(24),
+        border: Border.all(color: accent.withOpacity(0.25)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          // Başlık
+          Row(
+            children: [
+              Container(
+                width: 43,
+                height: 43,
+                decoration: BoxDecoration(
+                  color: accent.withOpacity(0.15),
+                  borderRadius: BorderRadius.circular(13),
+                ),
+                child: const Icon(
+                  Icons.bar_chart_rounded,
+                  color: accent,
+                  size: 24,
+                ),
+              ),
+              const SizedBox(width: 12),
+              const Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'Çalışma İstatistikleri',
+                      style: TextStyle(
+                        fontSize: 16,
+                        fontWeight: FontWeight.bold,
+                        color: Colors.white,
+                      ),
+                    ),
+                    SizedBox(height: 4),
+                    Text(
+                      'Günlük ve haftalık çalışma süren',
+                      style: TextStyle(
+                        fontSize: 11,
+                        color: Colors.white54,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 20),
+
+          // Bugün / Hafta özet kutuları
+          Row(
+            children: [
+              Expanded(
+                child: _summaryTile(
+                  label: 'BUGÜN',
+                  value: _formatShort(todaySeconds),
+                  color: const Color(0xFF34D399),
+                  icon: Icons.today_rounded,
+                ),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: _summaryTile(
+                  label: weekTitle.toUpperCase(),
+                  value: _formatShort(weekTotal),
+                  color: accent,
+                  icon: Icons.date_range_rounded,
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 20),
+
+          // Hafta gezinme
+          Row(
+            children: [
+              IconButton(
+                tooltip: 'Önceki hafta',
+                visualDensity: VisualDensity.compact,
+                onPressed: () => setState(() => _weekOffset--),
+                icon: const Icon(Icons.chevron_left_rounded),
+                color: Colors.white70,
+              ),
+              Expanded(
+                child: Text(
+                  rangeLabel,
+                  textAlign: TextAlign.center,
+                  style: const TextStyle(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w600,
+                    color: Colors.white,
+                  ),
+                ),
+              ),
+              IconButton(
+                tooltip: 'Sonraki hafta',
+                visualDensity: VisualDensity.compact,
+                onPressed:
+                    _weekOffset >= 0 ? null : () => setState(() => _weekOffset++),
+                icon: const Icon(Icons.chevron_right_rounded),
+                color: Colors.white70,
+                disabledColor: Colors.white24,
+              ),
+            ],
+          ),
+          const SizedBox(height: 10),
+
+          // Haftalık çubuk grafik
+          SizedBox(
+            height: barMaxHeight + 44,
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.end,
+              children: List.generate(7, (i) {
+                final day = weekDays[i];
+                final value = values[i];
+                final isToday = day == today;
+                final isFuture = day.isAfter(today);
+
+                final barHeight = value <= 0
+                    ? 4.0
+                    : (value / maxValue * barMaxHeight).clamp(6.0, barMaxHeight);
+
+                final barColor = isToday
+                    ? const Color(0xFF34D399)
+                    : value > 0
+                        ? accent
+                        : Colors.white12;
+
+                return Expanded(
+                  child: Column(
+                    mainAxisAlignment: MainAxisAlignment.end,
+                    children: [
+                      SizedBox(
+                        height: 16,
+                        child: FittedBox(
+                          fit: BoxFit.scaleDown,
+                          child: Text(
+                            _formatCompact(value),
+                            style: const TextStyle(
+                              fontSize: 9,
+                              color: Colors.white70,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(height: 4),
+                      AnimatedContainer(
+                        duration: const Duration(milliseconds: 300),
+                        width: 22,
+                        height: barHeight,
+                        decoration: BoxDecoration(
+                          color: isFuture
+                              ? Colors.white10
+                              : barColor,
+                          borderRadius: BorderRadius.circular(7),
+                        ),
+                      ),
+                      const SizedBox(height: 8),
+                      Text(
+                        _weekdayShort[i],
+                        style: TextStyle(
+                          fontSize: 10,
+                          fontWeight:
+                              isToday ? FontWeight.bold : FontWeight.w500,
+                          color: isToday
+                              ? const Color(0xFF34D399)
+                              : Colors.white54,
+                        ),
+                      ),
+                    ],
+                  ),
+                );
+              }),
+            ),
+          ),
+          const SizedBox(height: 18),
+          const Divider(color: Colors.white12, height: 1),
+          const SizedBox(height: 16),
+
+          // Alt istatistikler
+          Row(
+            children: [
+              Expanded(
+                child: _miniStat(
+                  Icons.speed_rounded,
+                  'Günlük ort.',
+                  _formatShort(avgSeconds),
+                ),
+              ),
+              Expanded(
+                child: _miniStat(
+                  Icons.emoji_events_outlined,
+                  'En verimli gün',
+                  bestIndex == -1
+                      ? '—'
+                      : '${_weekdayShort[bestIndex]} · ${_formatShort(bestValue)}',
+                ),
+              ),
+              Expanded(
+                child: _miniStat(
+                  Icons.local_fire_department_rounded,
+                  'Seri',
+                  '${_currentStreak(live)} gün',
+                ),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _summaryTile({
+    required String label,
+    required String value,
+    required Color color,
+    required IconData icon,
+  }) {
+    return Container(
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: color.withOpacity(0.08),
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: color.withOpacity(0.22)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Icon(icon, size: 14, color: color),
+              const SizedBox(width: 6),
+              Expanded(
+                child: Text(
+                  label,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 10,
+                    letterSpacing: 1.1,
+                    fontWeight: FontWeight.bold,
+                    color: color,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 10),
+          Text(
+            value,
+            style: const TextStyle(
+              fontSize: 19,
+              fontWeight: FontWeight.bold,
+              color: Colors.white,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _miniStat(IconData icon, String label, String value) {
+    return Column(
+      children: [
+        Icon(icon, size: 18, color: Colors.white54),
+        const SizedBox(height: 6),
+        Text(
+          value,
+          textAlign: TextAlign.center,
+          style: const TextStyle(
+            fontSize: 12,
+            fontWeight: FontWeight.bold,
+            color: Colors.white,
+          ),
+        ),
+        const SizedBox(height: 3),
+        Text(
+          label,
+          textAlign: TextAlign.center,
+          style: const TextStyle(
+            fontSize: 10,
+            color: Colors.white54,
+          ),
+        ),
+      ],
     );
   }
 
