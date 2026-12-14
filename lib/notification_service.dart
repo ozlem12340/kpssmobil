@@ -27,7 +27,11 @@ class NotificationService {
   final FlutterLocalNotificationsPlugin _notifications =
       FlutterLocalNotificationsPlugin();
 
-  Future<void> init() async {
+  Future<void>? _initialization;
+
+  Future<void> init() => _initialization ??= _initialize();
+
+  Future<void> _initialize() async {
     timezone_data.initializeTimeZones();
     final localTimezone = await FlutterTimezone.getLocalTimezone();
     timezone.setLocalLocation(timezone.getLocation(localTimezone.identifier));
@@ -72,6 +76,7 @@ class NotificationService {
   }
 
   Future<void> restoreOnStart() async {
+    await init();
     final reminder = await loadPrefs();
     if (reminder.enabled && await hasPermission()) {
       await scheduleDaily(reminder.time);
@@ -90,48 +95,55 @@ class NotificationService {
   Future<bool> openSettings() => openAppSettings();
 
   Future<bool> scheduleDaily(TimeOfDay time) async {
-    final now = timezone.TZDateTime.now(timezone.local);
-    var scheduledTime = timezone.TZDateTime(
-      timezone.local,
-      now.year,
-      now.month,
-      now.day,
-      time.hour,
-      time.minute,
-    );
-    if (!scheduledTime.isAfter(now)) {
-      scheduledTime = scheduledTime.add(const Duration(days: 1));
-    }
+    try {
+      await init();
+      final now = timezone.TZDateTime.now(timezone.local);
+      var scheduledTime = timezone.TZDateTime(
+        timezone.local,
+        now.year,
+        now.month,
+        now.day,
+        time.hour,
+        time.minute,
+      );
+      if (!scheduledTime.isAfter(now)) {
+        scheduledTime = scheduledTime.add(const Duration(days: 1));
+      }
 
-    await _notifications.zonedSchedule(
-      _notificationId,
-      'KPSS çalışma zamanı',
-      'Bugünkü çalışma hedefini tamamlamayı unutma.',
-      scheduledTime,
-      const NotificationDetails(
-        android: AndroidNotificationDetails(
-          _channelId,
-          'Günlük çalışma hatırlatması',
-          channelDescription: 'KPSS çalışma hatırlatmaları',
-          importance: Importance.high,
-          priority: Priority.high,
+      await _notifications.zonedSchedule(
+        _notificationId,
+        'KPSS çalışma zamanı',
+        'Bugünkü çalışma hedefini tamamlamayı unutma.',
+        scheduledTime,
+        const NotificationDetails(
+          android: AndroidNotificationDetails(
+            _channelId,
+            'Günlük çalışma hatırlatması',
+            channelDescription: 'KPSS çalışma hatırlatmaları',
+            importance: Importance.high,
+            priority: Priority.high,
+          ),
+          iOS: DarwinNotificationDetails(),
         ),
-        iOS: DarwinNotificationDetails(),
-      ),
-      androidScheduleMode: AndroidScheduleMode.inexactAllowWhileIdle,
-      uiLocalNotificationDateInterpretation:
-          UILocalNotificationDateInterpretation.absoluteTime,
-      matchDateTimeComponents: DateTimeComponents.time,
-    );
+        androidScheduleMode: AndroidScheduleMode.inexactAllowWhileIdle,
+        uiLocalNotificationDateInterpretation:
+            UILocalNotificationDateInterpretation.absoluteTime,
+        matchDateTimeComponents: DateTimeComponents.time,
+      );
 
-    final preferences = await SharedPreferences.getInstance();
-    await preferences.setBool(_enabledKey, true);
-    await preferences.setInt(_hourKey, time.hour);
-    await preferences.setInt(_minuteKey, time.minute);
-    return true;
+      final preferences = await SharedPreferences.getInstance();
+      await preferences.setBool(_enabledKey, true);
+      await preferences.setInt(_hourKey, time.hour);
+      await preferences.setInt(_minuteKey, time.minute);
+      return true;
+    } catch (error, stackTrace) {
+      debugPrint('Günlük bildirim zamanlanamadı: $error\n$stackTrace');
+      return false;
+    }
   }
 
   Future<void> cancelReminder() async {
+    await init();
     await _notifications.cancel(_notificationId);
     final preferences = await SharedPreferences.getInstance();
     await preferences.setBool(_enabledKey, false);

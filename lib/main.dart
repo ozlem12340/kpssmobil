@@ -8,8 +8,15 @@ import 'notification_service.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
-  await NotificationService.instance.init();
   runApp(const KPSSApp());
+  unawaited(
+    NotificationService.instance.init().catchError((
+      Object error,
+      StackTrace stackTrace,
+    ) {
+      debugPrint('Bildirim servisi başlatılamadı: $error\n$stackTrace');
+    }),
+  );
 }
 
 class KPSSApp extends StatelessWidget {
@@ -252,6 +259,7 @@ class _DashboardPageState extends State<DashboardPage> {
 
   // HATIRLATMA DEĞİŞKENLERİ
   bool _reminderEnabled = false;
+  bool _isUpdatingReminder = false;
   TimeOfDay _reminderTime = const TimeOfDay(hour: 20, minute: 0);
 
   int get _currentElapsedSeconds {
@@ -439,18 +447,22 @@ class _DashboardPageState extends State<DashboardPage> {
       _sessionStartedAt = null;
     }
 
-    // KAYITLI HATIRLATMAYI YÜKLE / GERİ KUR
+    if (mounted) {
+      setState(() => isLoading = false);
+    }
+
+    unawaited(_loadReminder());
+  }
+
+  Future<void> _loadReminder() async {
     try {
       await NotificationService.instance.restoreOnStart();
       final r = await NotificationService.instance.loadPrefs();
       _reminderEnabled = r.enabled;
       _reminderTime = r.time;
+      if (mounted) setState(() {});
     } catch (e) {
       debugPrint('Hatırlatma yüklenemedi: $e');
-    }
-
-    if (mounted) {
-      setState(() => isLoading = false);
     }
   }
 
@@ -592,20 +604,35 @@ class _DashboardPageState extends State<DashboardPage> {
   }
 
   Future<void> _toggleReminder(bool value) async {
-    if (value) {
-      final ok = await _ensurePermissionAndSchedule(_reminderTime);
-      if (!mounted) return;
-      setState(() => _reminderEnabled = ok);
-      if (ok) {
+    if (_isUpdatingReminder) return;
+    setState(() => _isUpdatingReminder = true);
+    try {
+      if (value) {
+        final ok = await _ensurePermissionAndSchedule(_reminderTime);
+        if (!mounted) return;
+        setState(() => _reminderEnabled = ok);
+        if (ok) {
+          _snack(
+            'Her gün ${_reminderTime.format(context)} için hatırlatma kuruldu.',
+          );
+        }
+      } else {
+        await NotificationService.instance.cancelReminder();
+        if (!mounted) return;
+        setState(() => _reminderEnabled = false);
+        _snack('Hatırlatma kapatıldı.');
+      }
+    } catch (error, stackTrace) {
+      debugPrint('Hatırlatma durumu değiştirilemedi: $error\n$stackTrace');
+      if (mounted) {
         _snack(
-          'Her gün ${_reminderTime.format(context)} için hatırlatma kuruldu.',
+          value
+              ? 'Bildirim açılamadı. İzinleri kontrol edip tekrar dene.'
+              : 'Hatırlatma kapatılamadı. Tekrar dene.',
         );
       }
-    } else {
-      await NotificationService.instance.cancelReminder();
-      if (!mounted) return;
-      setState(() => _reminderEnabled = false);
-      _snack('Hatırlatma kapatıldı.');
+    } finally {
+      if (mounted) setState(() => _isUpdatingReminder = false);
     }
   }
 
@@ -1534,10 +1561,19 @@ class _DashboardPageState extends State<DashboardPage> {
               ],
             ),
           ),
-          Switch(
-            value: _reminderEnabled,
-            onChanged: _toggleReminder,
-          ),
+          _isUpdatingReminder
+              ? const SizedBox(
+                  width: 48,
+                  height: 48,
+                  child: Padding(
+                    padding: EdgeInsets.all(14),
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  ),
+                )
+              : Switch(
+                  value: _reminderEnabled,
+                  onChanged: _toggleReminder,
+                ),
         ],
       ),
     );
