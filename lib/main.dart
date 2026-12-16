@@ -56,6 +56,82 @@ class Subject {
   });
 }
 
+/// Bir konunun çalışma / aralıklı tekrar bilgisi.
+/// [last]    = son çalışma (veya son tekrar) tarihi
+/// [stage]   = tamamlanan tekrar sayısı
+/// [enabled] = kullanıcı bu konuyu aralıklı tekrara ekledi mi
+class ReviewInfo {
+  DateTime last;
+  int stage;
+  bool enabled;
+
+  ReviewInfo(this.last, this.stage, [this.enabled = false]);
+
+  Map<String, dynamic> toJson() => {
+        'last': _ymd(last),
+        'stage': stage,
+        'enabled': enabled,
+      };
+
+  static ReviewInfo fromJson(Map<String, dynamic> json) {
+    final parsed = DateTime.parse(json['last'] as String);
+    return ReviewInfo(
+      DateTime(parsed.year, parsed.month, parsed.day),
+      ((json['stage'] as num?) ?? 0).toInt().clamp(0, 10),
+      (json['enabled'] as bool?) ?? false,
+    );
+  }
+}
+
+/// Seçilebilir aralıklı tekrar planı.
+class _ReviewPlan {
+  final String name;
+  final List<int> days;
+  final String description;
+
+  const _ReviewPlan(this.name, this.days, this.description);
+}
+
+const List<_ReviewPlan> _plans = [
+  _ReviewPlan(
+    'Standart',
+    [1, 3, 7],
+    'Kısa sürede pekiştirir; sınava az kaldıysa uygun.',
+  ),
+  _ReviewPlan(
+    'Uzun vadeli ⭐',
+    [1, 3, 7, 14, 30],
+    'Kalıcı hafıza için önerilen plan; sınava aylar varsa en iyisi.',
+  ),
+  _ReviewPlan(
+    'Yoğun',
+    [1, 2, 4, 7, 14],
+    'Sınava yakın dönem için sık tekrar.',
+  ),
+];
+
+String _ymd(DateTime d) =>
+    '${d.year.toString().padLeft(4, '0')}-'
+    '${d.month.toString().padLeft(2, '0')}-'
+    '${d.day.toString().padLeft(2, '0')}';
+
+/// Bugün tekrar edilmesi gereken bir konu.
+class _DueItem {
+  final Subject subject;
+  final String topic;
+  final String key;
+  final ReviewInfo info;
+  final int daysLate; // 0 = bugün, >0 = gecikmiş
+
+  const _DueItem({
+    required this.subject,
+    required this.topic,
+    required this.key,
+    required this.info,
+    required this.daysLate,
+  });
+}
+
 class DashboardPage extends StatefulWidget {
   const DashboardPage({super.key});
 
@@ -232,6 +308,15 @@ class _DashboardPageState extends State<DashboardPage> {
   // 0 = bu hafta, -1 = geçen hafta, ...
   int _weekOffset = 0;
 
+  // ARALIKLI TEKRAR DEĞİŞKENLERİ
+  // Anahtar: '${ders}_$konu'
+  final Map<String, ReviewInfo> _reviews = {};
+  // Seçili tekrar planı (_plans içindeki sıra). Varsayılan: Uzun vadeli
+  int _planIndex = 1;
+  List<int> get _intervals => _plans[_planIndex].days;
+  static const int _maxVisibleReviews = 5;
+  bool _showAllReviews = false;
+
   static const List<String> _weekdayShort = [
     'Pzt',
     'Sal',
@@ -259,7 +344,6 @@ class _DashboardPageState extends State<DashboardPage> {
 
   // HATIRLATMA DEĞİŞKENLERİ
   bool _reminderEnabled = false;
-  bool _isUpdatingReminder = false;
   TimeOfDay _reminderTime = const TimeOfDay(hour: 20, minute: 0);
 
   int get _currentElapsedSeconds {
@@ -283,10 +367,7 @@ class _DashboardPageState extends State<DashboardPage> {
 
   // ---------------- İSTATİSTİK YARDIMCILARI ----------------
 
-  String _dayKey(DateTime d) =>
-      '${d.year.toString().padLeft(4, '0')}-'
-      '${d.month.toString().padLeft(2, '0')}-'
-      '${d.day.toString().padLeft(2, '0')}';
+  String _dayKey(DateTime d) => _ymd(d);
 
   /// Bir oturumu gece yarısı sınırlarına göre günlere böler.
   Map<String, int> _splitSession(DateTime start, DateTime end) {
@@ -393,6 +474,226 @@ class _DashboardPageState extends State<DashboardPage> {
     return streak;
   }
 
+  // ---------------- ARALIKLI TEKRAR YARDIMCILARI ----------------
+
+  DateTime get _today {
+    final now = DateTime.now();
+    return DateTime(now.year, now.month, now.day);
+  }
+
+  /// İki takvim günü arasındaki fark (b - a), saat dilimi/yaz saati güvenli.
+  int _daysBetween(DateTime a, DateTime b) {
+    return DateTime.utc(b.year, b.month, b.day)
+        .difference(DateTime.utc(a.year, a.month, a.day))
+        .inDays;
+  }
+
+  /// Sonraki tekrar tarihi. Tüm tekrarlar bittiyse null.
+  DateTime? _dueDate(ReviewInfo info) {
+    if (info.stage >= _intervals.length) return null;
+    final l = info.last;
+    return DateTime(l.year, l.month, l.day + _intervals[info.stage]);
+  }
+
+  String _formatDate(DateTime d) => '${d.day} ${_monthShort[d.month - 1]}';
+
+  /// Bugüne göre göreli gün metni. diff = hedef - bugün.
+  String _relativeDay(int diff) {
+    if (diff == 0) return 'bugün';
+    if (diff == 1) return 'yarın';
+    if (diff == -1) return 'dün';
+    if (diff < 0) return '${-diff} gün gecikti';
+    return '$diff gün sonra';
+  }
+
+  /// Bugün (ve gecikmiş) tekrar edilecek konular; en çok geciken başta.
+  List<_DueItem> _dueItems() {
+    final today = _today;
+    final items = <_DueItem>[];
+
+    for (final subject in subjects) {
+      for (final topic in subject.topics) {
+        final key = '${subject.name}_$topic';
+        if (!(completed[key] ?? false)) continue;
+
+        final info = _reviews[key];
+        if (info == null || !info.enabled) continue;
+
+        final due = _dueDate(info);
+        if (due == null) continue;
+
+        final diff = _daysBetween(due, today); // >0 ise gecikmiş
+        if (diff >= 0) {
+          items.add(
+            _DueItem(
+              subject: subject,
+              topic: topic,
+              key: key,
+              info: info,
+              daysLate: diff,
+            ),
+          );
+        }
+      }
+    }
+
+    items.sort((a, b) => b.daysLate.compareTo(a.daysLate));
+    return items;
+  }
+
+  int _dueCountForSubject(Subject subject) {
+    final today = _today;
+    var count = 0;
+
+    for (final topic in subject.topics) {
+      final key = '${subject.name}_$topic';
+      if (!(completed[key] ?? false)) continue;
+      final info = _reviews[key];
+      if (info == null || !info.enabled) continue;
+      final due = _dueDate(info);
+      if (due == null) continue;
+      if (_daysBetween(due, today) >= 0) count++;
+    }
+
+    return count;
+  }
+
+  int _tomorrowCount() {
+    final today = _today;
+    var count = 0;
+
+    for (final info in _reviews.entries) {
+      if (!(completed[info.key] ?? false)) continue;
+      if (!info.value.enabled) continue;
+      final due = _dueDate(info.value);
+      if (due == null) continue;
+      if (_daysBetween(today, due) == 1) count++;
+    }
+
+    return count;
+  }
+
+  Future<void> _saveReviews() async {
+    final map = _reviews.map((k, v) => MapEntry(k, v.toJson()));
+    await prefs.setString('topic_reviews', jsonEncode(map));
+  }
+
+  /// Bir tekrarı tamamla: son çalışma = bugün, aşama +1.
+  Future<void> _completeReview(String key) async {
+    final info = _reviews[key];
+    if (info == null) return;
+
+    setState(() {
+      info.last = _today;
+      info.stage = info.stage < _intervals.length
+          ? info.stage + 1
+          : _intervals.length;
+    });
+
+    await _saveReviews();
+
+    final due = _dueDate(info);
+    if (due == null) {
+      _snack('Harika! Bu konunun tüm tekrarları tamamlandı 🎉');
+    } else {
+      _snack(
+        'Kaydedildi. Sonraki tekrar: ${_formatDate(due)} '
+        '(${_relativeDay(_daysBetween(_today, due))})',
+      );
+    }
+  }
+
+  /// Aralıklı tekrara eklenmiş (ve tamamlanmış) konu sayısı.
+  int _enabledCount() => _reviews.entries
+      .where((e) => (completed[e.key] ?? false) && e.value.enabled)
+      .length;
+
+  /// Tamamlanmış ama henüz tekrara eklenmemiş konu sayısı.
+  int _pendingRepeatCount(Subject subject) {
+    var n = 0;
+    for (final topic in subject.topics) {
+      final key = '${subject.name}_$topic';
+      final info = _reviews[key];
+      if ((completed[key] ?? false) && info != null && !info.enabled) n++;
+    }
+    return n;
+  }
+
+  /// Bir konuyu aralıklı tekrara ekle / çıkar.
+  Future<void> _setRepeat(String key, bool value) async {
+    final info = _reviews[key];
+    if (info == null) return;
+
+    setState(() {
+      info.enabled = value;
+      if (value) info.stage = 0;
+    });
+    await _saveReviews();
+
+    if (!value) {
+      _snack('Aralıklı tekrardan çıkarıldı.');
+      return;
+    }
+
+    final due = _dueDate(info);
+    if (due != null) {
+      final diff = _daysBetween(_today, due);
+      _snack(
+        'Aralıklı tekrara eklendi. İlk tekrar: ${_relativeDay(diff)} '
+        '(${_formatDate(due)})',
+      );
+    }
+  }
+
+  /// Dersteki tamamlanmış tüm konuları aralıklı tekrara ekle.
+  Future<void> _addCompletedToRepeat(Subject subject) async {
+    var added = 0;
+
+    setState(() {
+      for (final topic in subject.topics) {
+        final key = '${subject.name}_$topic';
+        final info = _reviews[key];
+        if ((completed[key] ?? false) && info != null && !info.enabled) {
+          info.enabled = true;
+          info.stage = 0;
+          added++;
+        }
+      }
+    });
+
+    if (added == 0) return;
+    await _saveReviews();
+    _snack('$added konu aralıklı tekrara eklendi.');
+  }
+
+  /// Tekrar planını değiştir.
+  Future<void> _changePlan(int index) async {
+    if (index == _planIndex) return;
+    setState(() => _planIndex = index);
+    await prefs.setInt('review_plan', index);
+  }
+
+  /// Son çalışma tarihini elle değiştir.
+  Future<void> _pickLastStudyDate(String key) async {
+    final info = _reviews[key];
+    if (info == null) return;
+
+    final today = _today;
+    final picked = await showDatePicker(
+      context: context,
+      initialDate: info.last.isAfter(today) ? today : info.last,
+      firstDate: DateTime(today.year, today.month, today.day - 400),
+      lastDate: today,
+      helpText: 'Son çalışma tarihi',
+    );
+    if (picked == null || !mounted) return;
+
+    setState(() {
+      info.last = DateTime(picked.year, picked.month, picked.day);
+    });
+    await _saveReviews();
+  }
+
   @override
   void initState() {
     super.initState();
@@ -401,6 +702,8 @@ class _DashboardPageState extends State<DashboardPage> {
 
   Future<void> loadProgress() async {
     prefs = await SharedPreferences.getInstance();
+
+    _planIndex = (prefs.getInt('review_plan') ?? 1).clamp(0, _plans.length - 1);
 
     for (final subject in subjects) {
       for (final topic in subject.topics) {
@@ -422,6 +725,42 @@ class _DashboardPageState extends State<DashboardPage> {
       debugPrint('İstatistikler yüklenemedi: $e');
       _dailySeconds = {};
     }
+
+    // KAYITLI TEKRAR BİLGİLERİNİ YÜKLE
+    try {
+      final raw = prefs.getString('topic_reviews');
+      if (raw != null && raw.isNotEmpty) {
+        final decoded = jsonDecode(raw) as Map<String, dynamic>;
+        decoded.forEach((key, value) {
+          try {
+            _reviews[key] =
+                ReviewInfo.fromJson(Map<String, dynamic>.from(value as Map));
+          } catch (_) {
+            // Bozuk kaydı atla
+          }
+        });
+      }
+    } catch (e) {
+      debugPrint('Tekrar bilgileri yüklenemedi: $e');
+      _reviews.clear();
+    }
+
+    // GEÇİŞ: eski sürümde tamamlanmış ama tekrar kaydı olmayan konular
+    // bugün çalışılmış gibi başlatılır (tarihi sonradan düzenleyebilirsin).
+    var migrated = false;
+    completed.forEach((key, isDone) {
+      if (isDone && !_reviews.containsKey(key)) {
+        _reviews[key] = ReviewInfo(_today, 0);
+        migrated = true;
+      }
+    });
+    // Tamamlanmamış konuların artık tekrar kaydını temizle
+    final stale = _reviews.keys.where((k) => !(completed[k] ?? false)).toList();
+    for (final k in stale) {
+      _reviews.remove(k);
+      migrated = true;
+    }
+    if (migrated) await _saveReviews();
 
     // KAYITLI KRONOMETRE BİLGİLERİNİ YÜKLE
     _baseElapsedSeconds = prefs.getInt('stopwatch_elapsed_seconds') ?? 0;
@@ -472,9 +811,16 @@ class _DashboardPageState extends State<DashboardPage> {
 
     setState(() {
       completed[key] = newValue;
+      if (newValue) {
+        // İlk çalışma: son çalışma = bugün (tekrar için ayrıca seçilmeli)
+        _reviews[key] = ReviewInfo(_today, 0);
+      } else {
+        _reviews.remove(key);
+      }
     });
 
     await prefs.setBool(key, newValue);
+    await _saveReviews();
   }
 
   // KRONOMETREYİ BAŞLAT / DEVAM ETTİR
@@ -604,35 +950,20 @@ class _DashboardPageState extends State<DashboardPage> {
   }
 
   Future<void> _toggleReminder(bool value) async {
-    if (_isUpdatingReminder) return;
-    setState(() => _isUpdatingReminder = true);
-    try {
-      if (value) {
-        final ok = await _ensurePermissionAndSchedule(_reminderTime);
-        if (!mounted) return;
-        setState(() => _reminderEnabled = ok);
-        if (ok) {
-          _snack(
-            'Her gün ${_reminderTime.format(context)} için hatırlatma kuruldu.',
-          );
-        }
-      } else {
-        await NotificationService.instance.cancelReminder();
-        if (!mounted) return;
-        setState(() => _reminderEnabled = false);
-        _snack('Hatırlatma kapatıldı.');
-      }
-    } catch (error, stackTrace) {
-      debugPrint('Hatırlatma durumu değiştirilemedi: $error\n$stackTrace');
-      if (mounted) {
+    if (value) {
+      final ok = await _ensurePermissionAndSchedule(_reminderTime);
+      if (!mounted) return;
+      setState(() => _reminderEnabled = ok);
+      if (ok) {
         _snack(
-          value
-              ? 'Bildirim açılamadı. İzinleri kontrol edip tekrar dene.'
-              : 'Hatırlatma kapatılamadı. Tekrar dene.',
+          'Her gün ${_reminderTime.format(context)} için hatırlatma kuruldu.',
         );
       }
-    } finally {
-      if (mounted) setState(() => _isUpdatingReminder = false);
+    } else {
+      await NotificationService.instance.cancelReminder();
+      if (!mounted) return;
+      setState(() => _reminderEnabled = false);
+      _snack('Hatırlatma kapatıldı.');
     }
   }
 
@@ -722,7 +1053,7 @@ class _DashboardPageState extends State<DashboardPage> {
               showAboutDialog(
                 context: context,
                 applicationName: 'KPSS Takip',
-                applicationVersion: '1.0.0',
+                applicationVersion: '1.2.0',
                 applicationLegalese: 'Kişisel çalışma takip uygulaması.',
               );
             },
@@ -838,6 +1169,11 @@ class _DashboardPageState extends State<DashboardPage> {
 
           const SizedBox(height: 22),
 
+          // BUGÜN TEKRAR EDİLECEKLER
+          _buildReviewCard(),
+
+          const SizedBox(height: 16),
+
           // ÇALIŞMA KRONOMETRESİ
           _buildStopwatchCard(),
 
@@ -877,6 +1213,7 @@ class _DashboardPageState extends State<DashboardPage> {
             final progress = subjectProgress(subject);
             final remaining = subject.topics.length - done;
             final isCompleted = progress == 1;
+            final dueCount = _dueCountForSubject(subject);
 
             return Container(
               margin: const EdgeInsets.only(bottom: 16),
@@ -945,8 +1282,41 @@ class _DashboardPageState extends State<DashboardPage> {
                           ),
                         ),
                       ),
+                      if (dueCount > 0)
+                        Container(
+                          margin: const EdgeInsets.only(left: 6),
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 9,
+                            vertical: 5,
+                          ),
+                          decoration: BoxDecoration(
+                            color:
+                                const Color(0xFFFB923C).withOpacity(0.15),
+                            borderRadius: BorderRadius.circular(20),
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              const Icon(
+                                Icons.event_repeat_rounded,
+                                color: Color(0xFFFB923C),
+                                size: 13,
+                              ),
+                              const SizedBox(width: 4),
+                              Text(
+                                '$dueCount tekrar',
+                                style: const TextStyle(
+                                  color: Color(0xFFFB923C),
+                                  fontSize: 11,
+                                  fontWeight: FontWeight.bold,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
                       if (isCompleted)
                         Container(
+                          margin: const EdgeInsets.only(left: 6),
                           padding: const EdgeInsets.symmetric(
                             horizontal: 9,
                             vertical: 5,
@@ -1040,63 +1410,26 @@ class _DashboardPageState extends State<DashboardPage> {
                         ),
                       ],
                     ),
+                    if (_pendingRepeatCount(subject) > 0)
+                      Align(
+                        alignment: Alignment.centerRight,
+                        child: TextButton.icon(
+                          onPressed: () => _addCompletedToRepeat(subject),
+                          icon: const Icon(Icons.repeat_rounded, size: 16),
+                          label: Text(
+                            'Tamamlananları tekrara ekle '
+                            '(${_pendingRepeatCount(subject)})',
+                            style: const TextStyle(fontSize: 11),
+                          ),
+                          style: TextButton.styleFrom(
+                            foregroundColor: const Color(0xFFFB923C),
+                            visualDensity: VisualDensity.compact,
+                          ),
+                        ),
+                      ),
                     const SizedBox(height: 12),
                     ...subject.topics.asMap().entries.map((entry) {
-                      final index = entry.key;
-                      final topic = entry.value;
-                      final key = '${subject.name}_$topic';
-                      final isDone = completed[key] ?? false;
-
-                      return Container(
-                        margin: const EdgeInsets.only(bottom: 8),
-                        decoration: BoxDecoration(
-                          color: isDone
-                              ? subject.color.withOpacity(0.07)
-                              : const Color(0xFF1C2740),
-                          borderRadius: BorderRadius.circular(13),
-                          border: Border.all(
-                            color: isDone
-                                ? subject.color.withOpacity(0.22)
-                                : Colors.white.withOpacity(0.04),
-                          ),
-                        ),
-                        child: CheckboxListTile(
-                          value: isDone,
-                          onChanged: (_) {
-                            toggleTopic(subject.name, topic);
-                          },
-                          activeColor: subject.color,
-                          checkColor: const Color(0xFF0B1020),
-                          controlAffinity: ListTileControlAffinity.leading,
-                          contentPadding: const EdgeInsets.symmetric(
-                            horizontal: 10,
-                          ),
-                          dense: true,
-                          secondary: Text(
-                            '${index + 1}'.padLeft(2, '0'),
-                            style: TextStyle(
-                              color: isDone
-                                  ? subject.color
-                                  : Colors.grey.shade600,
-                              fontSize: 11,
-                              fontWeight: FontWeight.bold,
-                            ),
-                          ),
-                          title: Text(
-                            topic,
-                            style: TextStyle(
-                              fontSize: 13,
-                              fontWeight: FontWeight.w500,
-                              color: isDone
-                                  ? Colors.grey.shade500
-                                  : Colors.white,
-                              decoration: isDone
-                                  ? TextDecoration.lineThrough
-                                  : TextDecoration.none,
-                            ),
-                          ),
-                        ),
-                      );
+                      return _buildTopicRow(subject, entry.key, entry.value);
                     }),
                     if (isCompleted)
                       Container(
@@ -1147,6 +1480,401 @@ class _DashboardPageState extends State<DashboardPage> {
             ),
           ),
           const SizedBox(height: 20),
+        ],
+      ),
+    );
+  }
+
+  // KONU SATIRI (onay kutusu + son çalışma / sonraki tekrar bilgisi)
+  Widget _buildTopicRow(Subject subject, int index, String topic) {
+    final key = '${subject.name}_$topic';
+    final isDone = completed[key] ?? false;
+    final info = isDone ? _reviews[key] : null;
+    const orange = Color(0xFFFB923C);
+
+    String? subtitleText;
+    Color subtitleColor = Colors.white38;
+    var needsReview = false;
+
+    if (info != null) {
+      final due = _dueDate(info);
+      final last = 'Son çalışma: ${_formatDate(info.last)}';
+
+      if (!info.enabled) {
+        subtitleText = last;
+      } else if (due == null) {
+        subtitleText = '$last · Tekrarlar tamam ✓';
+        subtitleColor = const Color(0xFF34D399);
+      } else {
+        final diff = _daysBetween(_today, due); // <=0 ise tekrar zamanı
+        needsReview = diff <= 0;
+        subtitleText =
+            '$last · ${info.stage + 1}. tekrar: ${_relativeDay(diff)}';
+        if (needsReview) subtitleColor = orange;
+      }
+    }
+
+    return Container(
+      margin: const EdgeInsets.only(bottom: 8),
+      decoration: BoxDecoration(
+        color: isDone
+            ? subject.color.withOpacity(0.07)
+            : const Color(0xFF1C2740),
+        borderRadius: BorderRadius.circular(13),
+        border: Border.all(
+          color: needsReview
+              ? orange.withOpacity(0.35)
+              : isDone
+                  ? subject.color.withOpacity(0.22)
+                  : Colors.white.withOpacity(0.04),
+        ),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 4),
+        child: Row(
+          children: [
+            Checkbox(
+              value: isDone,
+              onChanged: (_) => toggleTopic(subject.name, topic),
+              activeColor: subject.color,
+              checkColor: const Color(0xFF0B1020),
+              visualDensity: VisualDensity.compact,
+            ),
+            Text(
+              '${index + 1}'.padLeft(2, '0'),
+              style: TextStyle(
+                color: isDone ? subject.color : Colors.grey.shade600,
+                fontSize: 11,
+                fontWeight: FontWeight.bold,
+              ),
+            ),
+            const SizedBox(width: 10),
+            Expanded(
+              child: InkWell(
+                borderRadius: BorderRadius.circular(8),
+                onTap: () => toggleTopic(subject.name, topic),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 6),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        topic,
+                        style: TextStyle(
+                          fontSize: 13,
+                          fontWeight: FontWeight.w500,
+                          color:
+                              isDone ? Colors.grey.shade500 : Colors.white,
+                          decoration: isDone
+                              ? TextDecoration.lineThrough
+                              : TextDecoration.none,
+                        ),
+                      ),
+                      if (subtitleText != null) ...[
+                        const SizedBox(height: 3),
+                        InkWell(
+                          onTap: () => _pickLastStudyDate(key),
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(vertical: 2),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Flexible(
+                                  child: Text(
+                                    subtitleText,
+                                    style: TextStyle(
+                                      fontSize: 10,
+                                      color: subtitleColor,
+                                      fontWeight: needsReview
+                                          ? FontWeight.w600
+                                          : FontWeight.w400,
+                                    ),
+                                  ),
+                                ),
+                                const SizedBox(width: 4),
+                                Icon(
+                                  Icons.edit_calendar_rounded,
+                                  size: 11,
+                                  color: subtitleColor,
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
+              ),
+            ),
+            if (info != null)
+              IconButton(
+                tooltip: info.enabled
+                    ? 'Aralıklı tekrardan çıkar'
+                    : 'Aralıklı tekrara ekle',
+                visualDensity: VisualDensity.compact,
+                iconSize: 20,
+                color: info.enabled ? orange : Colors.white38,
+                onPressed: () => _setRepeat(key, !info.enabled),
+                icon: Icon(
+                  info.enabled
+                      ? Icons.repeat_on_rounded
+                      : Icons.repeat_rounded,
+                ),
+              ),
+            if (needsReview)
+              IconButton(
+                tooltip: 'Tekrar ettim',
+                visualDensity: VisualDensity.compact,
+                iconSize: 22,
+                color: orange,
+                onPressed: () => _completeReview(key),
+                icon: const Icon(Icons.task_alt_rounded),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  // BUGÜN TEKRAR EDİLECEKLER KARTI
+  Widget _buildReviewCard() {
+    const accent = Color(0xFFFB923C);
+
+    final due = _dueItems();
+    final tomorrow = _tomorrowCount();
+    final enabledCount = _enabledCount();
+    final visible = _showAllReviews || due.length <= _maxVisibleReviews
+        ? due
+        : due.sublist(0, _maxVisibleReviews);
+
+    return Container(
+      padding: const EdgeInsets.all(21),
+      decoration: BoxDecoration(
+        color: const Color(0xFF151D32),
+        borderRadius: BorderRadius.circular(24),
+        border: Border.all(color: accent.withOpacity(0.25)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Container(
+                width: 43,
+                height: 43,
+                decoration: BoxDecoration(
+                  color: accent.withOpacity(0.15),
+                  borderRadius: BorderRadius.circular(13),
+                ),
+                child: const Icon(
+                  Icons.event_repeat_rounded,
+                  color: accent,
+                  size: 24,
+                ),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Text(
+                      'Bugün Tekrar Edilecekler',
+                      style: TextStyle(
+                        fontSize: 16,
+                        fontWeight: FontWeight.bold,
+                        color: Colors.white,
+                      ),
+                    ),
+                    const SizedBox(height: 4),
+                    Text(
+                      'Seçtiğin konular · ${_intervals.join(' · ')}. günlerde',
+                      style: const TextStyle(
+                        fontSize: 11,
+                        color: Colors.white54,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              Container(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 11,
+                  vertical: 6,
+                ),
+                decoration: BoxDecoration(
+                  color: due.isEmpty
+                      ? Colors.white.withOpacity(0.06)
+                      : accent.withOpacity(0.15),
+                  borderRadius: BorderRadius.circular(20),
+                ),
+                child: Text(
+                  '${due.length}',
+                  style: TextStyle(
+                    fontSize: 13,
+                    fontWeight: FontWeight.bold,
+                    color: due.isEmpty ? Colors.grey : accent,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 14),
+          Wrap(
+            spacing: 8,
+            runSpacing: 6,
+            children: List.generate(_plans.length, (i) {
+              final selected = i == _planIndex;
+              return ChoiceChip(
+                label: Text(
+                  _plans[i].name,
+                  style: TextStyle(
+                    fontSize: 11,
+                    fontWeight: FontWeight.bold,
+                    color: selected ? accent : Colors.white70,
+                  ),
+                ),
+                selected: selected,
+                showCheckmark: false,
+                onSelected: (_) => _changePlan(i),
+                selectedColor: accent.withOpacity(0.18),
+                backgroundColor: Colors.white.withOpacity(0.04),
+                side: BorderSide(
+                  color: selected ? accent : Colors.white12,
+                ),
+                visualDensity: VisualDensity.compact,
+              );
+            }),
+          ),
+          const SizedBox(height: 8),
+          Text(
+            '${_plans[_planIndex].days.join(' · ')} gün — '
+            '${_plans[_planIndex].description}',
+            style: const TextStyle(fontSize: 10, color: Colors.white54),
+          ),
+          const SizedBox(height: 14),
+          if (due.isEmpty)
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.all(16),
+              decoration: BoxDecoration(
+                color: const Color(0xFF34D399).withOpacity(0.08),
+                borderRadius: BorderRadius.circular(15),
+                border: Border.all(
+                  color: const Color(0xFF34D399).withOpacity(0.2),
+                ),
+              ),
+              child: Text(
+                enabledCount == 0
+                    ? 'Tekrar etmek istediğin konuların yanındaki 🔁 simgesine '
+                        'dokun; tamamladığın konular burada planına göre görünür.'
+                    : 'Bugün tekrar edilecek konu yok 🎉',
+                textAlign: TextAlign.center,
+                style: const TextStyle(
+                  color: Color(0xFF34D399),
+                  fontSize: 12,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            )
+          else
+            ...visible.map((item) {
+              final late = item.daysLate;
+              return Container(
+                margin: const EdgeInsets.only(bottom: 8),
+                padding: const EdgeInsets.fromLTRB(12, 8, 8, 8),
+                decoration: BoxDecoration(
+                  color: const Color(0xFF1C2740),
+                  borderRadius: BorderRadius.circular(14),
+                  border: Border.all(
+                    color: late > 0
+                        ? const Color(0xFFFB7185).withOpacity(0.3)
+                        : item.subject.color.withOpacity(0.18),
+                  ),
+                ),
+                child: Row(
+                  children: [
+                    Text(item.subject.icon, style: const TextStyle(fontSize: 20)),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            item.topic,
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                              fontSize: 13,
+                              fontWeight: FontWeight.w600,
+                              color: Colors.white,
+                            ),
+                          ),
+                          const SizedBox(height: 3),
+                          Text(
+                            '${item.subject.name} · ${item.info.stage + 1}. tekrar'
+                            '${late > 0 ? ' · $late gün gecikti' : ''}',
+                            style: TextStyle(
+                              fontSize: 10,
+                              color: late > 0
+                                  ? const Color(0xFFFB7185)
+                                  : Colors.white54,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(width: 6),
+                    FilledButton.tonal(
+                      onPressed: () => _completeReview(item.key),
+                      style: FilledButton.styleFrom(
+                        visualDensity: VisualDensity.compact,
+                        padding: const EdgeInsets.symmetric(horizontal: 12),
+                        foregroundColor: accent,
+                        backgroundColor: accent.withOpacity(0.15),
+                      ),
+                      child: const Text(
+                        'Tekrar ettim',
+                        style: TextStyle(
+                          fontSize: 11,
+                          fontWeight: FontWeight.bold,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              );
+            }),
+          if (due.length > _maxVisibleReviews)
+            Align(
+              alignment: Alignment.center,
+              child: TextButton(
+                onPressed: () =>
+                    setState(() => _showAllReviews = !_showAllReviews),
+                child: Text(
+                  _showAllReviews
+                      ? 'Daha az göster'
+                      : '+${due.length - _maxVisibleReviews} konu daha',
+                ),
+              ),
+            ),
+          if (tomorrow > 0) ...[
+            const SizedBox(height: 6),
+            Row(
+              children: [
+                const Icon(Icons.schedule_rounded,
+                    size: 14, color: Colors.white38),
+                const SizedBox(width: 6),
+                Text(
+                  'Yarın tekrar edilecek: $tomorrow konu',
+                  style: const TextStyle(
+                    fontSize: 11,
+                    color: Colors.white54,
+                  ),
+                ),
+              ],
+            ),
+          ],
         ],
       ),
     );
@@ -1561,19 +2289,10 @@ class _DashboardPageState extends State<DashboardPage> {
               ],
             ),
           ),
-          _isUpdatingReminder
-              ? const SizedBox(
-                  width: 48,
-                  height: 48,
-                  child: Padding(
-                    padding: EdgeInsets.all(14),
-                    child: CircularProgressIndicator(strokeWidth: 2),
-                  ),
-                )
-              : Switch(
-                  value: _reminderEnabled,
-                  onChanged: _toggleReminder,
-                ),
+          Switch(
+            value: _reminderEnabled,
+            onChanged: _toggleReminder,
+          ),
         ],
       ),
     );
