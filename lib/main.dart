@@ -995,6 +995,178 @@ class _DashboardPageState extends State<DashboardPage> {
     }
   }
 
+  /// Sağ üstteki zil ikonuna basınca açılan hatırlatma ayarları.
+  Future<void> _showReminderSettings() async {
+    await showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: const Color(0xFF151D32),
+      isScrollControlled: true,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(26)),
+      ),
+      builder: (ctx) {
+        return StatefulBuilder(
+          builder: (ctx, setSheet) {
+            const amber = Color(0xFFFBBF24);
+            final timeText =
+                '${_reminderTime.hour.toString().padLeft(2, '0')}:'
+                '${_reminderTime.minute.toString().padLeft(2, '0')}';
+
+            return SafeArea(
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(22, 14, 22, 24),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Center(
+                      child: Container(
+                        width: 40,
+                        height: 4,
+                        decoration: BoxDecoration(
+                          color: Colors.white24,
+                          borderRadius: BorderRadius.circular(4),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 18),
+                    Row(
+                      children: [
+                        Container(
+                          width: 43,
+                          height: 43,
+                          decoration: BoxDecoration(
+                            color: amber.withOpacity(0.15),
+                            borderRadius: BorderRadius.circular(13),
+                          ),
+                          child: const Icon(
+                            Icons.notifications_active_rounded,
+                            color: amber,
+                            size: 24,
+                          ),
+                        ),
+                        const SizedBox(width: 12),
+                        const Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                'Bildirim Ayarları',
+                                style: TextStyle(
+                                  fontSize: 17,
+                                  fontWeight: FontWeight.bold,
+                                  color: Colors.white,
+                                ),
+                              ),
+                              SizedBox(height: 4),
+                              Text(
+                                'Günlük çalışma hatırlatması',
+                                style: TextStyle(
+                                  fontSize: 11,
+                                  color: Colors.white54,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 20),
+                    Container(
+                      decoration: BoxDecoration(
+                        color: const Color(0xFF1C2740),
+                        borderRadius: BorderRadius.circular(16),
+                        border: Border.all(color: amber.withOpacity(0.2)),
+                      ),
+                      child: SwitchListTile(
+                        value: _reminderEnabled,
+                        onChanged: (v) async {
+                          await _toggleReminder(v);
+                          if (ctx.mounted) setSheet(() {});
+                        },
+                        title: const Text(
+                          'Günlük hatırlatma',
+                          style: TextStyle(
+                            fontWeight: FontWeight.w600,
+                            fontSize: 14,
+                          ),
+                        ),
+                        subtitle: Text(
+                          _reminderEnabled
+                              ? 'Her gün $timeText bildirim gelir'
+                              : 'Kapalı',
+                          style: const TextStyle(
+                            fontSize: 11,
+                            color: Colors.white54,
+                          ),
+                        ),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(16),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+                    Container(
+                      decoration: BoxDecoration(
+                        color: const Color(0xFF1C2740),
+                        borderRadius: BorderRadius.circular(16),
+                        border: Border.all(color: Colors.white10),
+                      ),
+                      child: ListTile(
+                        onTap: () async {
+                          await _pickReminderTime();
+                          if (ctx.mounted) setSheet(() {});
+                        },
+                        leading: const Icon(
+                          Icons.access_time_rounded,
+                          color: amber,
+                        ),
+                        title: const Text(
+                          'Hatırlatma saati',
+                          style: TextStyle(
+                            fontWeight: FontWeight.w600,
+                            fontSize: 14,
+                          ),
+                        ),
+                        trailing: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Text(
+                              timeText,
+                              style: const TextStyle(
+                                color: amber,
+                                fontWeight: FontWeight.bold,
+                                fontSize: 16,
+                              ),
+                            ),
+                            const SizedBox(width: 6),
+                            const Icon(
+                              Icons.edit_rounded,
+                              size: 16,
+                              color: amber,
+                            ),
+                          ],
+                        ),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(16),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 14),
+                    const Text(
+                      'Saati değiştirdiğinde hatırlatma açıksa yeni saate göre otomatik güncellenir.',
+                      style: TextStyle(fontSize: 11, color: Colors.white38),
+                    ),
+                  ],
+                ),
+              ),
+            );
+          },
+        );
+      },
+    );
+  }
+
   @override
   void dispose() {
     _stopwatchTimer?.cancel();
@@ -1047,13 +1219,25 @@ class _DashboardPageState extends State<DashboardPage> {
         ),
         actions: [
           IconButton(
+            tooltip: 'Bildirim ayarları',
+            icon: Icon(
+              _reminderEnabled
+                  ? Icons.notifications_active_rounded
+                  : Icons.notifications_none_rounded,
+              color: _reminderEnabled
+                  ? const Color(0xFFFBBF24)
+                  : Colors.white70,
+            ),
+            onPressed: _showReminderSettings,
+          ),
+          IconButton(
             tooltip: 'Bilgi',
             icon: const Icon(Icons.info_outline),
             onPressed: () {
               showAboutDialog(
                 context: context,
                 applicationName: 'KPSS Takip',
-                applicationVersion: '1.2.0',
+                applicationVersion: '1.3.0',
                 applicationLegalese: 'Kişisel çalışma takip uygulaması.',
               );
             },
@@ -1181,11 +1365,6 @@ class _DashboardPageState extends State<DashboardPage> {
 
           // GÜNLÜK VE HAFTALIK İSTATİSTİKLER
           _buildStatsCard(),
-
-          const SizedBox(height: 16),
-
-          // GÜNLÜK HATIRLATMA
-          _buildReminderCard(),
 
           const SizedBox(height: 28),
 
@@ -2215,86 +2394,6 @@ class _DashboardPageState extends State<DashboardPage> {
           ),
         ),
       ],
-    );
-  }
-
-  // GÜNLÜK HATIRLATMA KARTI
-  Widget _buildReminderCard() {
-    final timeText = '${_reminderTime.hour.toString().padLeft(2, '0')}:'
-        '${_reminderTime.minute.toString().padLeft(2, '0')}';
-
-    return Container(
-      padding: const EdgeInsets.all(18),
-      decoration: BoxDecoration(
-        color: const Color(0xFF151D32),
-        borderRadius: BorderRadius.circular(24),
-        border: Border.all(
-          color: const Color(0xFFFBBF24).withOpacity(0.25),
-        ),
-      ),
-      child: Row(
-        children: [
-          Container(
-            width: 43,
-            height: 43,
-            decoration: BoxDecoration(
-              color: const Color(0xFFFBBF24).withOpacity(0.15),
-              borderRadius: BorderRadius.circular(13),
-            ),
-            child: const Icon(
-              Icons.notifications_active_rounded,
-              color: Color(0xFFFBBF24),
-              size: 24,
-            ),
-          ),
-          const SizedBox(width: 12),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                const Text(
-                  'Günlük Hatırlatma',
-                  style: TextStyle(
-                    fontSize: 16,
-                    fontWeight: FontWeight.bold,
-                    color: Colors.white,
-                  ),
-                ),
-                const SizedBox(height: 4),
-                InkWell(
-                  onTap: _pickReminderTime,
-                  child: Padding(
-                    padding: const EdgeInsets.symmetric(vertical: 4),
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Text(
-                          'Her gün $timeText',
-                          style: const TextStyle(
-                            color: Color(0xFFFBBF24),
-                            fontWeight: FontWeight.w600,
-                            fontSize: 13,
-                          ),
-                        ),
-                        const SizedBox(width: 4),
-                        const Icon(
-                          Icons.edit_rounded,
-                          size: 14,
-                          color: Color(0xFFFBBF24),
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
-              ],
-            ),
-          ),
-          Switch(
-            value: _reminderEnabled,
-            onChanged: _toggleReminder,
-          ),
-        ],
-      ),
     );
   }
 
