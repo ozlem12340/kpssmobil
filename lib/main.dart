@@ -1861,7 +1861,17 @@ class _DashboardPageState extends State<DashboardPage> {
                               : TextDecoration.none,
                         ),
                       ),
-                      
+                      if (_topicSummaries[topic] != null) ...[
+  const SizedBox(height: 3),
+  Text(
+    _topicSummaries[topic]!,
+    style: const TextStyle(
+      fontSize: 11,
+      height: 1.3,
+      color: Colors.white60,
+    ),
+  ),
+],
                       if (subtitleText != null) ...[
                         const SizedBox(height: 3),
                         InkWell(
