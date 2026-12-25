@@ -1360,19 +1360,8 @@ class _DashboardPageState extends State<DashboardPage> {
         padding: const EdgeInsets.all(18),
         children: [
           // Karşılama alanı
-          const Text(
-            'Hedefine doğru ilerle! 🚀',
-            style: TextStyle(
-              fontSize: 25,
-              fontWeight: FontWeight.bold,
-            ),
-          ),
-          const SizedBox(height: 6),
-          Text(
-            'Bugün de kendin için bir adım at.',
-            style: TextStyle(color: Colors.grey.shade400),
-          ),
-          const SizedBox(height: 22),
+         const ExamCountdownCard(),
+const SizedBox(height: 16),
 
           // Genel ilerleme kartı
           Container(
@@ -2776,6 +2765,83 @@ class _DashboardPageState extends State<DashboardPage> {
           ),
         ),
       ],
+    );
+  }
+}
+class ExamCountdownCard extends StatefulWidget {
+  const ExamCountdownCard({super.key});
+
+  @override
+  State<ExamCountdownCard> createState() => _ExamCountdownCardState();
+}
+
+class _ExamCountdownCardState extends State<ExamCountdownCard> {
+  DateTime? _examDate;
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  Future<void> _load() async {
+    final prefs = await SharedPreferences.getInstance();
+    final date = DateTime.tryParse(prefs.getString('exam_date') ?? '');
+    if (mounted) setState(() => _examDate = date);
+  }
+
+  Future<void> _pick() async {
+    final today = DateUtils.dateOnly(DateTime.now());
+    final saved = _examDate;
+    final picked = await showDatePicker(
+      context: context,
+      initialDate: saved != null && !saved.isBefore(today) ? saved : today,
+      firstDate: today,
+      lastDate: DateTime(today.year + 3, 12, 31),
+      helpText: 'Sınav tarihini seç',
+    );
+    if (picked == null || !mounted) return;
+
+    setState(() => _examDate = picked);
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString('exam_date', _ymd(picked));
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final date = _examDate;
+    final now = DateTime.now();
+    final days = date == null
+        ? null
+        : DateTime.utc(date.year, date.month, date.day)
+            .difference(DateTime.utc(now.year, now.month, now.day))
+            .inDays;
+
+    final String title;
+    if (days == null) {
+      title = 'Sınav tarihini seç';
+    } else if (days > 0) {
+      title = 'Sınava $days gün kaldı';
+    } else if (days == 0) {
+      title = 'Sınav bugün, başarılar!';
+    } else {
+      title = 'Yeni sınav tarihini seç';
+    }
+
+    return Card(
+      margin: EdgeInsets.zero,
+      color: const Color(0xFF151D32),
+      child: ListTile(
+        onTap: _pick,
+        contentPadding: const EdgeInsets.symmetric(horizontal: 18, vertical: 8),
+        leading: const Icon(Icons.flag_rounded, color: Color(0xFFA78BFA), size: 30),
+        title: Text(
+          title,
+          style: const TextStyle(fontSize: 19, fontWeight: FontWeight.bold),
+        ),
+        subtitle: const Text('Her gün biraz daha yaklaş.'),
+        trailing: const Icon(Icons.edit_calendar_rounded, size: 20),
+      ),
     );
   }
 }
